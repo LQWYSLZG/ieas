@@ -1,0 +1,2 @@
+Item Name,Warehouse,Current Stock,Supplier,Lead Time (days),Unit Cost,MOQ,Pack Size,Supplier Capacity,Lead Time SD,On Order,Backorders,Inbound Due Days
+EXAMPLE-PART,Main,80,Example Supplier,14,12.50,20,10,500,2,40,0,7
