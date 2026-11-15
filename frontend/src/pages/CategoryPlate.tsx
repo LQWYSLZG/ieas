@@ -1,13 +1,76 @@
+function Carton({ x, y }: { x: number; y: number }) {
+  return (
+    <g transform={`translate(${x} ${y})`}>
+      <path d="M0 0 28 -14 58 -3 30 12Z" fill="#62543c" stroke="none" />
+      <path d="M0 0 30 12V36L0 24Z" fill="#403929" stroke="none" />
+      <path d="M30 12 58 -3V21L30 36Z" fill="#302d25" stroke="none" />
+      <path d="M0 0 28 -14 58 -3V21L30 36 0 24ZM0 0l30 12L58 -3M30 12v24" />
+      <path d="m8 10 9 3.6M8 14l6 2.4" />
+    </g>
+  );
+}
+
 const drawings: Record<string, React.ReactNode> = {
-  "inventory-assistant": <>{[[52,50],[96,65],[96,32]].map(([x,y]) => <g key={x+"-"+y} transform={`translate(${x} ${y})`}><path fill="#62543c" d="m0 0 28-15 32 12-29 16z"/><path fill="#403929" d="m0 0 31 13v25L0 25z"/><path fill="#302d25" d="m31 13 29-16v25L31 38z"/><path d="m9 10 10 4m-10 0 7 3m23-8 12-7"/></g>)}</>,
-  "operations-assistant": <><path d="m32 89 60 20 71-36-62-18z" fill="#302d25"/><path d="m48 85 23-12 25 9-24 12z" fill="#615139"/><path d="M66 82 80 45l10 4-12 36zM83 43l35-17 6 9-34 17z" fill="#6a5a3d"/><path d="m121 29 22 15-4 7-23-16z" fill="#453c2c"/><path d="m141 46 6 7-4 9m-5-14-3 8 2 6"/>{[[72,82,6],[85,46,8],[120,31,6]].map(([x,y,r])=><circle key={x} cx={x} cy={y} r={r} fill="#383329"/>)}</>,
-  "production-assistant": <><path d="m43 41 97-16 12 62-97 16z" fill="#393529"/><path d="m50 48 83-14m-76 29 79-14m-76 28 79-14m-76 28 79-14" opacity=".5"/><path d="m61 57 20-4m4 14 24-4m2 13 18-3" strokeWidth="5"/></>,
-  "quality-assistant": <><circle cx="97" cy="62" r="36" fill="#393529"/><circle cx="97" cy="62" r="30" fill="#23231f"/>{Array.from({length:11},(_,i)=><path key={i} d="M97 36v5" transform={`rotate(${i*25-125} 97 62)`}/>)}<path d="m94 64 22-18-17 20z" fill="#dbc18b"/><circle cx="97" cy="62" r="4" fill="#a88a53"/><path d="M92 99v7h10v-7"/></>,
+  "inventory-assistant": (
+    <>
+      <Carton x={48} y={51} />
+      <Carton x={92} y={65} />
+      <Carton x={92} y={29} />
+    </>
+  ),
+  "operations-assistant": (
+    <>
+      <path d="m35 87 56 19 70-35-57-17Z" fill="#302d25" />
+      <path d="m51 83 20-10 23 8-20 10Z" fill="#615139" />
+      <path d="m67 79 13-36 10 4-13 36Z" fill="#6a5a3d" />
+      <path d="m83 41 34-17 5 9-34 17Z" fill="#6a5a3d" />
+      <g transform="translate(120 29) rotate(34)">
+        <path d="M0-4.5H23V4.5H0Z" fill="#453c2c" />
+        <path d="M23-5.5h5l2 2v7l-2 2h-5Z" fill="#67583d" />
+        <path d="M30-3.5l4-3h4v3h-3l-2 2h-3Z
+                 M30 3.5l4 3h4v-3h-3l-2-2h-3Z" fill="#67583d" />
+      </g>
+      <circle cx="72" cy="81" r="6" fill="#383329" />
+      <circle cx="85" cy="45" r="8" fill="#383329" />
+      <circle cx="120" cy="29" r="6" fill="#383329" />
+    </>
+  ),
+  "production-assistant": (
+    <g transform="rotate(-10 100 62)">
+      <rect x="51" y="31" width="98" height="62" rx="2" fill="#393529" />
+      <path d="M58 41h84M58 55h84M58 69h84M58 83h84" opacity=".48" />
+      <g stroke="none" fill="currentColor">
+        <rect x="62" y="46" width="20" height="4" rx="1" />
+        <rect x="82" y="60" width="24" height="4" rx="1" />
+        <rect x="108" y="74" width="20" height="4" rx="1" />
+      </g>
+    </g>
+  ),
+  "quality-assistant": (
+    <>
+      <path d="M95 97v8h10v-8" fill="#393529" />
+      <circle cx="100" cy="62" r="36" fill="#393529" />
+      <circle cx="100" cy="62" r="30" fill="#23231f" />
+      {Array.from({ length: 11 }, (_, index) => (
+        <path key={index} d="M100 37v4" transform={`rotate(${index * 25 - 125} 100 62)`} />
+      ))}
+      <path d="m97 60 21-16-15 21Z" fill="currentColor" stroke="none" />
+      <circle cx="100" cy="62" r="4" fill="#a88a53" />
+    </>
+  ),
 };
 
-export function CategoryPlate({id}: {id:string}) {
-  return <svg className="category-plate" viewBox="0 0 200 120" aria-hidden="true" focusable="false">
-    <g stroke="currentColor" fill="none" strokeWidth=".7" opacity=".3"><path d="M17 93h165M28 106h146M42 14v90m120-87v82" strokeDasharray="2 5"/><path d="M15 25v-8h8m153 83h8v-8"/></g>
-    <g className="plate-object" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" fill="none">{drawings[id]}</g>
-  </svg>;
+export function CategoryPlate({ id }: { id: string }) {
+  return (
+    <svg className="category-plate" viewBox="0 0 200 120" aria-hidden="true" focusable="false">
+      <g stroke="currentColor" fill="none" strokeWidth=".7" opacity=".3">
+        <path d="M18 94h164M28 106h144M40 16v88m120-88v88" strokeDasharray="2 5" />
+        <path d="M14 25v-8h8m156 86h8v-8" />
+      </g>
+      <g className="plate-object" stroke="currentColor" strokeWidth="1.35"
+        strokeLinejoin="round" strokeLinecap="round" fill="none">
+        {drawings[id]}
+      </g>
+    </svg>
+  );
 }

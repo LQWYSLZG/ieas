@@ -38,9 +38,9 @@
   align-items: center;
   justify-content: center;
   gap: 2px;
-  background: rgba(45, 90, 142, 0.2);
-  border: 1px solid #2d5a8e;
-  border-top: 3px solid #d4a017;
+  background: linear-gradient(#1c2a3a,#1c2a3a) padding-box,
+    linear-gradient(155deg,#d4a017,#2d5a8e 76%) border-box;
+  border: 1px solid transparent;
   color: #b0c8e0;
   border-radius: 8px;
   padding: 0 14px;
@@ -75,9 +75,9 @@
   z-index: 50;
   width: min(560px, 92vw);
   padding: 12px 14px 14px;
-  background: #16222f;
-  border: 1px solid #2d5a8e;
-  border-top: 3px solid #d4a017;
+  background: linear-gradient(#16222f,#16222f) padding-box,
+    linear-gradient(155deg,#d4a017,#2d5a8e 76%) border-box;
+  border: 1px solid transparent;
   border-radius: 8px;
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
 }
@@ -179,11 +179,10 @@
   align-items: center;
   gap: 12px;
   padding: 10px 16px;
-  border: 1px solid #2d5a8e;
-  border-top: 3px solid #d4a017;
+  border: 1px solid transparent;
   border-radius: 8px;
-  background:
-    linear-gradient(180deg, #1a2a3a 0%, #16222f 100%);
+  background: linear-gradient(180deg, #1a2a3a 0%, #16222f 100%) padding-box,
+    linear-gradient(155deg,#d4a017,#2d5a8e 76%) border-box;
   cursor: pointer;
   text-align: left;
   transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
@@ -270,9 +269,9 @@
   align-items: flex-start;
   gap: 10px;
   padding: 12px 14px;
-  background: #16222f;
-  border: 1px solid rgba(220, 53, 69, 0.55);
-  border-top: 3px solid #d4a017;
+  background: linear-gradient(#16222f,#16222f) padding-box,
+    linear-gradient(155deg,#d4a017,rgba(220, 53, 69, 0.55) 76%) border-box;
+  border: 1px solid transparent;
   border-radius: 8px;
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
   color: #ffbfc6;
@@ -308,9 +307,9 @@
   max-height: 60vh;
   overflow-y: auto;
   padding: 12px 14px;
-  background: #16222f;
-  border: 1px solid rgba(40, 167, 69, 0.45);
-  border-top: 3px solid #d4a017;
+  background: linear-gradient(#16222f,#16222f) padding-box,
+    linear-gradient(155deg,#d4a017,rgba(40, 167, 69, 0.45) 76%) border-box;
+  border: 1px solid transparent;
   border-radius: 8px;
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
 }
@@ -409,10 +408,10 @@
   align-items: center;
   gap: 7px;
   padding: 0 12px;
-  border: 1px solid #2d5a8e;
-  border-top: 3px solid #d4a017;
+  border: 1px solid transparent;
   border-radius: 8px;
-  background: rgba(45, 90, 142, 0.2);
+  background: linear-gradient(#1c2a3a,#1c2a3a) padding-box,
+    linear-gradient(155deg,#d4a017,#2d5a8e 76%) border-box;
   color: #b0c8e0;
   font-size: 0.68rem;
   line-height: 1.15;

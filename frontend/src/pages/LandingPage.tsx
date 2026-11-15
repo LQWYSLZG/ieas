@@ -39,15 +39,20 @@ export function LandingPage() {
             const category = categories[app.id];
             const title = app.displayName.replace(/ Assistant$/, "");
             const active = app.status === "active";
-            const content = <>
-              <div className="plate-wrap"><CategoryPlate id={app.id} /></div>
-              <h2><img src={asset(app.icon)} alt="" />{title}</h2>
-              <p>{category?.summary ?? app.description}</p>
-              <span className="directory-action">{active ? "OPEN APP" : "COMING SOON"}</span>
-            </>;
-            return active
-              ? <Link className="directory-card" key={app.id} to={app.routePath} aria-label={`Open ${title}`}>{content}</Link>
-              : <article key={app.id} className="directory-card planned">{content}</article>;
+            return (
+              <article key={app.id} className={active ? "directory-card" : "directory-card planned"}>
+                <div className="plate-wrap"><CategoryPlate id={app.id} /></div>
+                <h2><img src={asset(app.icon)} alt="" />{title}</h2>
+                <p>{category?.summary ?? app.description}</p>
+                {active ? (
+                  <Link className="directory-action" to={app.routePath} aria-label={`Open app: ${title}`}>
+                    OPEN APP
+                  </Link>
+                ) : (
+                  <span className="directory-action">COMING SOON</span>
+                )}
+              </article>
+            );
           })}
         </div>
       </section>

@@ -34,7 +34,7 @@ from .lines import resolve_lines
 from .results import assemble_per_line_results
 
 
-# Module-level seed hook. When set to an int, run_simulation seeds ``random`` at
+# Module-level seed hook. When set to an int, run_simulation seeds its local RNG at
 # the top of the run for reproducibility. When None (default), the engine keeps
 # its current non-deterministic random behavior. Callers/tests can set this, or
 # pass a ``seed`` attribute on the config object, to get reproducible runs.
@@ -87,8 +87,7 @@ def run_simulation(layout: Layout, config: SimulationConfig) -> SimulationResult
     seed = getattr(config, "seed", None)
     if seed is None:
         seed = SIMULATION_SEED
-    if seed is not None:
-        random.seed(seed)
+    rng = random.Random(seed)  # isolate each run; never mutate global random state
 
     duration = config.duration_seconds
     warmup = config.warmup_seconds
@@ -377,21 +376,21 @@ def run_simulation(layout: Layout, config: SimulationConfig) -> SimulationResult
             high = operation.max_ct
             mode = min(max(base, low), high)
             if high > low:
-                return random.triangular(low, mode, high)
+                return rng.triangular(low=low, high=high, mode=mode)
             return mode
         # Fall back to station variability around the operation's own cycle time.
         if station.variability <= 0:
             return base
         low = base * (1 - station.variability * 0.5)
         high = base * (1 + station.variability * 0.5)
-        return random.triangular(low, base, high)
+        return rng.triangular(low=low, high=high, mode=base)
 
     def get_flat_cycle_time(station: Station) -> float:
         if station.variability <= 0:
             return station.cycle_time
         low = station.cycle_time * (1 - station.variability * 0.5)
         high = station.cycle_time * (1 + station.variability * 0.5)
-        return random.triangular(low, station.cycle_time, high)
+        return rng.triangular(low=low, high=high, mode=station.cycle_time)
 
     def synthetic_operations(station: Station) -> list[Operation]:
         """A single synthetic Operation representing the flat fallback step."""
@@ -703,7 +702,7 @@ def run_simulation(layout: Layout, config: SimulationConfig) -> SimulationResult
             tracker._add_line(tracker.processed_by_line, unit.get("line_id"), 1)
 
             # Scrap check
-            if station.scrap_rate > 0 and random.random() * 100 < station.scrap_rate:
+            if station.scrap_rate > 0 and rng.random() * 100 < station.scrap_rate:
                 tracker.scrapped += 1
                 # Machine becomes free-and-empty now (scrapped unit discarded);
                 # reset the starvation clock so the next between-units gap is
@@ -782,7 +781,7 @@ def run_simulation(layout: Layout, config: SimulationConfig) -> SimulationResult
     def is_station_broken(station: Station) -> bool:
         if station.reliability >= 100:
             return False
-        return random.random() * 100 > station.reliability
+        return rng.random() * 100 > station.reliability
 
     def process_at_buffer(env: simpy.Environment, buffer_id: str, unit: dict,
                           upstream: Optional["StationTracker"] = None):
@@ -909,7 +908,7 @@ def run_simulation(layout: Layout, config: SimulationConfig) -> SimulationResult
             if source.variability > 0:
                 low = inter_arrival * (1 - source.variability * 0.5)
                 high = inter_arrival * (1 + source.variability * 0.5)
-                wait = random.triangular(low, inter_arrival, high)
+                wait = rng.triangular(low=low, high=high, mode=inter_arrival)
             else:
                 wait = inter_arrival
 

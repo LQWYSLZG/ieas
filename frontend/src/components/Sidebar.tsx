@@ -60,10 +60,8 @@ export function Sidebar({ onNavigate }: SidebarProps) {
         </NavLink>
       ))}
 
-      <hr className="sidebar-separator" />
-
       {/* Section: Coming Soon */}
-      <div className="sidebar-section-label">Coming Soon</div>
+      <div className="sidebar-section-label sidebar-planned-label">Coming Soon</div>
 
       {plannedModules.map((module) => (
         <div className="sidebar-coming-item" key={module.id}>

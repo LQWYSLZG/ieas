@@ -17,6 +17,8 @@ import { lazy, Suspense } from "react";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { LoadingSpinner } from "./components/LoadingSpinner";
 
+const SupplyWorkspace = lazy(() => import("./pages/inventory-assistant/Workspace"));
+
 const LazyFactorySimulator = lazy(
   () =>
     import(
@@ -65,6 +67,7 @@ export const router = createBrowserRouter(
       children: [
         { index: true, element: <LandingPage /> },
         ...appRoutes,
+        { path: "/inventory-assistant/:workspace", element: <ErrorBoundary><Suspense fallback={<LoadingSpinner />}><SupplyWorkspace /></Suspense></ErrorBoundary> },
         {
           path: "/operations-assistant/factory-simulator",
           element: (

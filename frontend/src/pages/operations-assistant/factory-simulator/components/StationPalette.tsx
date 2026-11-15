@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 /**
  * ElementPalette: Sidebar with factory floor elements.
  */
@@ -92,7 +93,7 @@ export function StationPalette() {
               className="element-palette__btn"
               onClick={() => handleAdd(template)}
               aria-label={`Add ${template.label}`}
-              style={{ borderLeftColor: template.color }}
+              style={{ "--frame-accent": template.color } as CSSProperties}
             >
               <span className="element-palette__icon" style={{ color: template.color }}>
                 {template.icon}

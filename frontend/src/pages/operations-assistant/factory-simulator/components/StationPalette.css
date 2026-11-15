@@ -51,9 +51,10 @@
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
-  background: rgba(45, 90, 142, 0.15);
-  border: none;
-  border-left: 3px solid transparent;
+  --palette-surface: #1b2a3a;
+  border: 1px solid transparent;
+  background: linear-gradient(var(--palette-surface),var(--palette-surface)) padding-box,
+    linear-gradient(100deg,var(--frame-accent,#5b82a3),#294663 78%) border-box;
   border-radius: 6px;
   cursor: pointer;
   transition: background 0.15s, transform 0.1s;
@@ -61,7 +62,7 @@
 }
 
 .element-palette__btn:hover:not(:disabled) {
-  background: rgba(45, 90, 142, 0.35);
+  --palette-surface: #23384e;
   transform: translateX(2px);
 }
 

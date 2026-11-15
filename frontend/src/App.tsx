@@ -2,11 +2,11 @@
  * Suite_Shell — Top-level layout for the IE Suite.
  *
  * Uses a full-width layout with a sliding overlay sidebar panel
- * (hidden by default, slides in from the left edge via a small tab toggle).
+ * (hidden by default, slides in from the right edge via a small tab toggle).
  * Matches the original Streamlit app's visual design.
  */
 
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { Outlet } from "react-router-dom";
 import { Sidebar } from "./components/Sidebar";
 import "./styles/theme.css";
@@ -15,6 +15,26 @@ export function SuiteShell() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [announcement, setAnnouncement] = useState("");
   const mainRef = useRef<HTMLElement>(null);
+  const sidebarRef = useRef<HTMLElement>(null);
+  const sidebarToggleRef = useRef<HTMLButtonElement>(null);
+
+  const closeSidebar = useCallback(() => {
+    setSidebarOpen(false);
+    setAnnouncement("Navigation collapsed");
+  }, []);
+
+  useEffect(() => {
+    if (!sidebarOpen) return;
+
+    function handleOutsideClick(event: MouseEvent) {
+      const path = event.composedPath();
+      if (path.some((element) => element === sidebarRef.current || element === sidebarToggleRef.current)) return;
+      closeSidebar();
+    }
+
+    document.addEventListener("click", handleOutsideClick, true);
+    return () => document.removeEventListener("click", handleOutsideClick, true);
+  }, [sidebarOpen, closeSidebar]);
 
   const toggleSidebar = useCallback(() => {
     setSidebarOpen((prev) => {
@@ -56,25 +76,29 @@ export function SuiteShell() {
         {announcement}
       </div>
 
-      {/* Sidebar tab toggle — always visible on left edge */}
+      {/* Sidebar tab toggle — always visible on right edge */}
       <button
         className={`sidebar-tab ${sidebarOpen ? "sidebar-tab--open" : ""}`}
+        ref={sidebarToggleRef}
         onClick={toggleSidebar}
         aria-expanded={sidebarOpen}
         aria-controls="suite-sidebar"
-        aria-label={sidebarOpen ? "Close navigation" : "Open navigation"}
+        aria-label={sidebarOpen ? "Close suite navigation" : "Open suite navigation"}
         type="button"
       >
-        ☰
+        <span aria-hidden="true">☰</span>
       </button>
 
       {/* Sliding sidebar panel */}
       <nav
+        ref={sidebarRef}
         id="suite-sidebar"
         className={`sidebar-panel ${sidebarOpen ? "sidebar-panel--open" : ""}`}
         aria-label="Suite navigation"
+        aria-hidden={!sidebarOpen}
+        {...(!sidebarOpen ? {inert:""} : {})}
       >
-        <Sidebar onNavigate={() => setSidebarOpen(false)} />
+        <Sidebar onNavigate={closeSidebar} />
       </nav>
 
       {/* Main content — full width */}

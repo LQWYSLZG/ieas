@@ -4,9 +4,14 @@ Complete DES model supporting: Source, Station, Buffer, Sink, Operator Pool,
 Connections with transport time, and comprehensive simulation results.
 """
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing import Optional, Literal
 from enum import Enum
+
+
+class FiniteInputModel(BaseModel):
+    """Physical inputs must be finite before reaching the event engine."""
+    model_config = ConfigDict(allow_inf_nan=False)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -21,7 +26,7 @@ class ElementType(str, Enum):
     OPERATOR_POOL = "operator_pool"
 
 
-class LineInfo(BaseModel):
+class LineInfo(FiniteInputModel):
     """Line-level identity and optional per-line demand.
 
     Backward compatible: all demand fields are optional. Priority orders lines
@@ -37,7 +42,7 @@ class LineInfo(BaseModel):
         description="Ordering for Priority_By_Line scheduling; lower = higher priority.")
 
 
-class Operation(BaseModel):
+class Operation(FiniteInputModel):
     """A discrete task performed within a Workstation.
 
     Each Operation has its own cycle time and operator requirement. A Workstation
@@ -58,7 +63,7 @@ class Operation(BaseModel):
         return self
 
 
-class Source(BaseModel):
+class Source(FiniteInputModel):
     """Entry point where raw material/parts enter the system."""
     id: str
     name: str = Field(min_length=1, max_length=50)
@@ -81,7 +86,7 @@ class Source(BaseModel):
         description="Line this source belongs to (at most one). None => auto-resolve by connectivity.")
 
 
-class Station(BaseModel):
+class Station(FiniteInputModel):
     """A Workstation: a processing step (machine, workstation, inspection, assembly).
 
     A Workstation holds an ordered list of Operations. Its Effective_Cycle_Time is
@@ -135,7 +140,7 @@ class Station(BaseModel):
         return self.operators_required
 
 
-class Buffer(BaseModel):
+class Buffer(FiniteInputModel):
     """WIP storage between stations. Limits queue size, enables blocking/starving detection."""
     id: str
     name: str = Field(min_length=1, max_length=50)
@@ -147,7 +152,7 @@ class Buffer(BaseModel):
         description="Line this buffer belongs to (at most one). None => auto-resolve by connectivity.")
 
 
-class Sink(BaseModel):
+class Sink(FiniteInputModel):
     """Exit point where finished products leave the system."""
     id: str
     name: str = Field(min_length=1, max_length=50)
@@ -158,7 +163,7 @@ class Sink(BaseModel):
         description="Line this sink belongs to (at most one). None => auto-resolve by connectivity.")
 
 
-class OperatorPool(BaseModel):
+class OperatorPool(FiniteInputModel):
     """A shared pool of operators that stations draw from."""
     id: str
     name: str = Field(min_length=1, max_length=50)
@@ -180,7 +185,7 @@ class TransportMode(str, Enum):
     AGV = "agv"             # Automated guided vehicle
 
 
-class Connection(BaseModel):
+class Connection(FiniteInputModel):
     """Directed connection between two elements representing material flow."""
     id: str
     source_id: str
@@ -223,17 +228,24 @@ class Layout(BaseModel):
 # SIMULATION CONFIG
 # ═══════════════════════════════════════════════════════════════════════
 
-class SimulationConfig(BaseModel):
+class SimulationConfig(FiniteInputModel):
+    model_config = ConfigDict(allow_inf_nan=False)
     duration_seconds: float = Field(default=3600, gt=0, description="Simulation duration in seconds")
     warmup_seconds: float = Field(ge=0, default=300, description="Warmup period (results excluded)")
-    target_throughput: Optional[float] = Field(default=None, description="Target units/hour for gap analysis")
-    takt_time: Optional[float] = Field(default=None, description="Takt time in seconds")
+    target_throughput: Optional[float] = Field(default=None, ge=0, description="Target units/hour for gap analysis")
+    takt_time: Optional[float] = Field(default=None, ge=0, description="Takt time in seconds")
     operator_count: Optional[int] = Field(default=None, ge=0,
         description="Supplied operators for the line. None => use sum of operator pools / requirements.")
     seed: Optional[int] = Field(default=None,
         description="Optional RNG seed. When set, the simulation is reproducible. "
                     "Used by Auto-Optimize so the before and after runs are an "
                     "apples-to-apples comparison; left None for normal runs.")
+
+    @model_validator(mode="after")
+    def valid_observation_window(self):
+        if self.warmup_seconds >= self.duration_seconds:
+            raise ValueError("Warmup must be shorter than simulation duration.")
+        return self
 
 
 # ═══════════════════════════════════════════════════════════════════════

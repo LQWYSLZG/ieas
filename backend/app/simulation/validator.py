@@ -158,6 +158,19 @@ def validate_layout(layout: Layout) -> list[str]:
     """
     errors: list[str] = []
 
+    # The engine indexes resources by ID. Collisions silently overwrite resources.
+    elements = [*layout.sources, *layout.stations, *layout.buffers,
+                *layout.sinks, *layout.operator_pools]
+    for label, records in [("element", elements), ("connection", layout.connections),
+                           ("line", layout.lines)]:
+        seen: set[str] = set()
+        for record in records:
+            if not record.id.strip():
+                errors.append(f"Empty {label} ID is not allowed.")
+            elif record.id in seen:
+                errors.append(f"Duplicate {label} ID: {record.id}")
+            seen.add(record.id)
+
     # Build the id set and adjacency once so presence, referential-integrity, orphan,
     # and (later) reachability/cycle checks share a single well-formed graph.
     all_ids = _collect_element_ids(layout)
