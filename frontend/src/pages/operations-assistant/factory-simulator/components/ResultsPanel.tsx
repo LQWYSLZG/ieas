@@ -81,7 +81,7 @@ const cardStyle = { padding: "10px 12px", background: "rgba(45, 90, 142, 0.15)",
 const metricRow = { display: "flex", justifyContent: "space-between", fontSize: "0.8rem", padding: "3px 0" };
 const labelStyle = { color: "#b0c8e0", display: "flex", alignItems: "center" };
 const valueStyle = { color: "#fff", fontWeight: 600 as const };
-const sectionTitle = { color: "#d4a017", fontSize: "0.78rem", cursor: "pointer", marginTop: "10px", marginBottom: "6px", fontWeight: 600 as const };
+const sectionTitle = { color: "var(--app-accent, #a8c7e7)", fontSize: "0.78rem", cursor: "pointer", marginTop: "10px", marginBottom: "6px", fontWeight: 600 as const };
 const subSectionTitle = { color: "#8fb0d6", fontSize: "0.68rem", fontWeight: 600 as const, textTransform: "uppercase" as const, letterSpacing: "0.06em", cursor: "pointer", marginTop: "8px", marginBottom: "4px", paddingLeft: "10px", borderLeft: "2px solid rgba(93, 173, 226, 0.5)", listStyle: "none" as const };
 const sharedBadgeStyle = { fontSize: "0.6rem", fontWeight: 700, padding: "1px 6px", borderRadius: "10px", background: "rgba(93, 173, 226, 0.2)", color: "#5dade2", border: "1px solid rgba(93, 173, 226, 0.5)", marginLeft: "6px" };
 

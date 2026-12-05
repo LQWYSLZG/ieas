@@ -91,7 +91,7 @@ export function OperationsEditor({ stationId }: OperationsEditorProps) {
   return (
     <div style={{ marginTop: "10px", paddingTop: "2px" }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px" }}>
-        <label style={{ display: "flex", alignItems: "center", fontSize: "0.78rem", color: "#d4a017", fontWeight: 600 }}>
+        <label style={{ display: "flex", alignItems: "center", fontSize: "0.78rem", color: "var(--app-accent, #a8c7e7)", fontWeight: 600 }}>
           Operations
           <HelpIcon text="Break this workstation into ordered operations. Each operation has its own cycle time and operator count. The workstation's effective cycle time is the sum of its operations." />
         </label>

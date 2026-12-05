@@ -1,3 +1,4 @@
+import { useToolSetting } from "../../../../platform/workspace/tool-settings";
 /**
  * ConstraintsForm: the user-editable constraints for an Auto-Optimize run.
  *
@@ -34,7 +35,7 @@
  * Requirements: 2.1, 2.2, 2.3, 2.4.
  */
 
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { totalOperatorsRequired } from "../utils/operations";
 import { HelpIcon } from "./HelpIcon";
 import type {
@@ -136,7 +137,7 @@ const inputStyle = {
 
 const sectionTitleStyle = {
   fontSize: "0.95rem",
-  color: "#d4a017",
+  color: "var(--app-accent, #a8c7e7)",
   fontWeight: 600,
   margin: "0 0 8px 0",
 } as const;
@@ -171,7 +172,7 @@ const groupTitleStyle = {
   alignItems: "center" as const,
   fontSize: "0.9rem",
   fontWeight: 700,
-  color: "#d4a017",
+  color: "var(--app-accent, #a8c7e7)",
   margin: "0 0 10px 0",
 };
 
@@ -212,8 +213,8 @@ function toggleButtonStyle(selected: boolean) {
     flex: "1 1 auto" as const,
     padding: "8px 10px",
     borderRadius: "6px",
-    border: selected ? "1px solid #d4a017" : "1px solid #2d5a8e",
-    background: selected ? "#d4a017" : "transparent",
+    border: selected ? "1px solid var(--app-accent, #a8c7e7)" : "1px solid #2d5a8e",
+    background: selected ? "var(--app-accent, #a8c7e7)" : "transparent",
     color: selected ? "#1a2a3a" : "#b0c8e0",
     fontSize: "0.82rem",
     fontWeight: 600,
@@ -255,8 +256,8 @@ function lockPillStyle(selected: boolean) {
   return {
     padding: "5px 10px",
     borderRadius: "999px",
-    border: selected ? "1px solid #d4a017" : "1px solid #2d5a8e",
-    background: selected ? "#d4a017" : "transparent",
+    border: selected ? "1px solid var(--app-accent, #a8c7e7)" : "1px solid #2d5a8e",
+    background: selected ? "var(--app-accent, #a8c7e7)" : "transparent",
     color: selected ? "#1a2a3a" : "#b0c8e0",
     fontSize: "0.76rem",
     fontWeight: 600,
@@ -288,9 +289,21 @@ interface OperationEntry {
  * station with an empty operations list contributes a single synthetic entry
  * ("station_id 0") built from its flat fields, matching the backend fallback.
  */
-function collectOperations(layout: Layout): OperationEntry[] {
+export function collectOperations(layout: Layout): OperationEntry[] {
   const entries: OperationEntry[] = [];
-  for (const station of layout.stations) {
+  // Follow the material route even if a layout's station array was saved in a different order.
+  const next = new Map(layout.connections.map(edge => [edge.source_id, edge.target_id]));
+  const byId = new Map(layout.stations.map(station => [station.id, station]));
+  const ordered: Station[] = [];
+  const seen = new Set<string>();
+  let id: string | undefined = layout.sources[0]?.id;
+  while (id && !seen.has(id)) {
+    seen.add(id);
+    const station = byId.get(id);
+    if (station) ordered.push(station);
+    id = next.get(id);
+  }
+  for (const station of ordered.length === layout.stations.length ? ordered : layout.stations) {
     const ops = station.operations ?? [];
     if (ops.length > 0) {
       ops.forEach((op, index) => {
@@ -320,7 +333,7 @@ function collectOperations(layout: Layout): OperationEntry[] {
  * consecutive pair of operations in flow order becomes one before -> after
  * edge, so the current order is reproduced when nothing is edited.
  */
-function defaultPrecedence(operations: OperationEntry[]): PrecedenceRule[] {
+export function defaultPrecedence(operations: OperationEntry[]): PrecedenceRule[] {
   const rules: PrecedenceRule[] = [];
   for (let i = 0; i < operations.length - 1; i++) {
     rules.push({ before: operations[i].key, after: operations[i + 1].key });
@@ -330,6 +343,7 @@ function defaultPrecedence(operations: OperationEntry[]): PrecedenceRule[] {
 
 /** Current total operators across all stations (Operator_Cap default). */
 function currentOperatorTotal(layout: Layout): number {
+  if (layout.operator_pools.length) return layout.operator_pools.reduce((sum, pool) => sum + pool.count, 0);
   return layout.stations.reduce(
     (sum, s) => sum + totalOperatorsRequired(s as Station),
     0,
@@ -370,32 +384,25 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
   // The constraints value, seeded from the current-layout baseline. Seeding
   // lazily (via the initializer) means the defaults are computed once when the
   // form first opens for this layout (Req 2.2 to 2.4).
-  const [constraints, setConstraints] = useState<OptimizeConstraints>(() =>
-    defaultConstraints(layout, operations),
-  );
+  const [constraints, setConstraints] = useToolSetting<OptimizeConstraints>("constraints.constraints", () =>
+    defaultConstraints(layout, operations), layout);
 
   // Raw text for the numeric fields, so a half-typed value does not have to be
   // a valid number mid-edit. Task 12.2 slots its validators into the commit
   // helpers below: on an accepted value, update the constraints; on a rejected
   // value, keep the previous accepted value and surface a range message.
-  const [operatorCapText, setOperatorCapText] = useState<string>(
-    String(constraints.operator_cap),
-  );
-  const [machineCapText, setMachineCapText] = useState<string>(
-    String(constraints.machine_cap),
-  );
-  const [perStationLimitText, setPerStationLimitText] = useState<string>(
-    constraints.per_station_machine_limit != null
+  const [operatorCapText, setOperatorCapText] = useToolSetting<string>("constraints.operatorCapText", String(constraints.operator_cap), layout);
+  const [machineCapText, setMachineCapText] = useToolSetting<string>("constraints.machineCapText", String(constraints.machine_cap), layout);
+  const [perStationLimitText, setPerStationLimitText] = useToolSetting<string>("constraints.perStationLimitText", constraints.per_station_machine_limit != null
       ? String(constraints.per_station_machine_limit)
-      : "",
-  );
+      : "", layout);
 
   // Per-field validation messages. A field maps to a message string while its
   // last committed value was rejected, or to null while it is accepted. The
   // message is rendered near the field (Req 2.6, 2.8, 2.10).
-  const [operatorCapError, setOperatorCapError] = useState<string | null>(null);
-  const [machineCapError, setMachineCapError] = useState<string | null>(null);
-  const [perStationLimitError, setPerStationLimitError] = useState<string | null>(null);
+  const [operatorCapError, setOperatorCapError] = useToolSetting<string | null>("constraints.operatorCapError", null, layout);
+  const [machineCapError, setMachineCapError] = useToolSetting<string | null>("constraints.machineCapError", null, layout);
+  const [perStationLimitError, setPerStationLimitError] = useToolSetting<string | null>("constraints.perStationLimitError", null, layout);
 
   // Single place that both updates local state and reports the change upward,
   // so the parent always holds the latest constraints value. The caps are only
@@ -482,12 +489,6 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
 
   type ResourceFocus = "balanced" | "operators" | "machines";
 
-  function currentFocus(): ResourceFocus {
-    if (constraints.operator_weight > constraints.machine_weight) return "operators";
-    if (constraints.machine_weight > constraints.operator_weight) return "machines";
-    return "balanced";
-  }
-
   function setFocus(focus: ResourceFocus) {
     let operator_weight = 1;
     let machine_weight = 1;
@@ -497,9 +498,9 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
   }
 
   const FOCUS_OPTIONS: { value: ResourceFocus; label: string; hint: string }[] = [
-    { value: "balanced", label: "Balance both", hint: "Cut operators and machines evenly." },
-    { value: "operators", label: "Fewer operators", hint: "Prefer cutting operators first." },
-    { value: "machines", label: "Fewer machines", hint: "Prefer cutting machines first." },
+    { value: "balanced", label: "Balance both", hint: "Facility staffing is fixed for this model." },
+    { value: "operators", label: "Fewer operators", hint: "Staffing optimization is unavailable for this model." },
+    { value: "machines", label: "Fewer machines", hint: "Minimize machines, then minimize task moves." },
   ];
 
   // ─── Station locks (per-operation, default none) ──────────────────────────
@@ -525,14 +526,14 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
   // ordering. Note: the backend treats an empty list as "fall back to the
   // current order", so clearing every rule reverts to the default rather than
   // dropping precedence entirely; the note under the list says so.
-  const [draftBefore, setDraftBefore] = useState<string>("");
-  const [draftAfter, setDraftAfter] = useState<string>("");
+  const [draftBefore, setDraftBefore] = useToolSetting<string>("constraints.draftBefore", "", layout);
+  const [draftAfter, setDraftAfter] = useToolSetting<string>("constraints.draftAfter", "", layout);
   // A message shown when an add is rejected (duplicate, or a conflicting rule
   // that would create a loop in the before/after ordering).
-  const [precedenceError, setPrecedenceError] = useState<string | null>(null);
+  const [precedenceError, setPrecedenceError] = useToolSetting<string | null>("constraints.precedenceError", null, layout);
   // Optional facility caps are hidden behind this toggle; most users never set
   // them, and the data plus the utilization ceiling decide the resource need.
-  const [showAdvancedLimits, setShowAdvancedLimits] = useState<boolean>(false);
+  const [showAdvancedLimits, setShowAdvancedLimits] = useToolSetting<boolean>("constraints.showAdvancedLimits", false, layout);
 
   function removePrecedence(index: number) {
     const next = constraints.precedence.filter((_, i) => i !== index);
@@ -612,7 +613,7 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
     <div className="constraints-form">
       <h3 style={sectionTitleStyle}>
         Optimization Settings
-        <HelpIcon text="These settings start from your current layout and a safe, conservative baseline: every operation stays on its station and the optimizer only right-sizes machines and operators within a healthy utilization ceiling. Relax the settings below to give it more room, for example by unlocking operations it may move." />
+        <HelpIcon text="These settings start from your current layout and a safe, conservative baseline: every operation stays on its station and the optimizer sizes machines within a healthy utilization ceiling. Relax the settings below to give it more room, for example by unlocking operations it may move." />
       </h3>
 
       {/* Resources */}
@@ -621,7 +622,7 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
 
         <label style={labelRowStyle} htmlFor="constraints-util-ceiling">
           Healthy utilization ceiling
-          <HelpIcon text="No station may run busier than this share of its takt. It leaves slack so the optimizer never trims resources to the point of creating a bottleneck. Lower is more conservative (more buffer for variability); higher reclaims more resources but leaves less room. 85 percent is a common lean default. The optimizer decides operators and machines per station from your data and this ceiling; machine-only stations tune machines, people-only stations tune operators." />
+          <HelpIcon text="Maximum planned work per server as a share of uptime-adjusted takt. A lower ceiling reserves more capacity for variability." />
         </label>
         <select
           id="constraints-util-ceiling"
@@ -663,7 +664,7 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
               <div style={{ flex: "1 1 160px", minWidth: 0 }}>
                 <label style={labelRowStyle} htmlFor="constraints-operator-cap">
                   Max operators
-                  <HelpIcon text="A hard limit on total operators across the line, for example the most you can roster. The optimizer will not exceed it. Leave it at or above your current total; it is only a ceiling, not a target." />
+                  <HelpIcon text="Checks the fixed facility operator pool against your staffing limit. A smaller cap makes the plan infeasible." />
                 </label>
                 <input
                   id="constraints-operator-cap"
@@ -684,7 +685,7 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
               <div style={{ flex: "1 1 160px", minWidth: 0 }}>
                 <label style={labelRowStyle} htmlFor="constraints-machine-cap">
                   Max machines
-                  <HelpIcon text="A hard limit on total machines across the line, for example the most you have floor space for. The optimizer will not exceed it. Leave it at or above your current total; it is only a ceiling, not a target." />
+                  <HelpIcon text="Maximum total machines across the line. You may enter a limit below the current count." />
                 </label>
                 <input
                   id="constraints-machine-cap"
@@ -707,7 +708,7 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
             <div style={{ marginTop: "10px" }}>
               <label style={labelRowStyle} htmlFor="constraints-per-station-limit">
                 Per-station machine limit
-                <HelpIcon text="A hard limit on machines at any one station, for machine or hybrid stations. Leave blank for no per-station limit (only the total machine limit applies). People-only stations are unaffected since they run on operators." />
+                <HelpIcon text="Maximum machines permitted at each existing station. Each station requires at least one. Leave blank to use the other limits." />
               </label>
               <input
                 id="constraints-per-station-limit"
@@ -734,15 +735,16 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
       <div style={groupStyle}>
         <div style={groupTitleStyle}>
           What should the optimizer focus on?
-          <HelpIcon text="When the optimizer cannot cut both, this tells it which resource to save first. Balance both treats operators and machines equally. Each station is tuned on the resource that actually paces it (machines for machine stations, operators for people stations), and any facility limits you set are always respected." />
+          <HelpIcon text="Serial automated lines minimize machines, then task moves. The facility operator pool is fixed." />
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }} role="group" aria-label="What should the optimizer focus on">
           {FOCUS_OPTIONS.map((opt) => {
-            const selected = currentFocus() === opt.value;
+            const selected = opt.value === "machines";
             return (
               <button
                 key={opt.value}
                 type="button"
+                disabled={!selected}
                 onClick={() => setFocus(opt.value)}
                 aria-pressed={selected}
                 title={opt.hint}
@@ -754,7 +756,7 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
           })}
         </div>
         <p style={{ ...helpTextStyle, marginTop: "8px" }}>
-          {FOCUS_OPTIONS.find((o) => o.value === currentFocus())?.hint}
+          Machine counts can change. The facility operator pool stays fixed.
         </p>
       </div>
 
@@ -762,7 +764,7 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
       <div style={groupStyle}>
         <div style={groupTitleStyle}>
           Station locks
-          <HelpIcon text="By default every operation is Locked to its current station, so a no-edit run keeps your current assignment and only right-sizes machines and operators. Switch an operation to Free to move to let the optimizer reassign it to a better station (or pick a specific station to pin it to)." />
+          <HelpIcon text="Tasks start locked to their current stations. Select Free to move only for tasks that can run on any workstation on this line, or select a compatible station. Review precedence before solving." />
         </div>
         {!hasOperations ? (
           <p style={helpTextStyle}>No operations to lock yet.</p>
@@ -839,12 +841,12 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
       <div style={groupStyle}>
         <div style={groupTitleStyle}>
           Precedence
-          <HelpIcon text="Rules of the form A must come before B, so the optimizer only proposes a buildable sequence. This starts from your current operation order. Remove a rule if two operations can actually run in either order, so the optimizer has more freedom. Add a rule to enforce a real ordering it should never break." />
+          <HelpIcon text="Rules of the form A must come before B, so the optimizer only proposes a buildable sequence. The initial rules assume the current material-flow order. Verify them against the actual process. Remove a rule if two operations can actually run in either order, so the optimizer has more freedom. Add a rule to enforce a real ordering it should never break." />
         </div>
 
         {constraints.precedence.length === 0 ? (
           <p style={helpTextStyle}>
-            No precedence rules. The optimizer keeps your current operation order as the default buildable sequence.
+            No precedence rules. Tasks may be reassigned in any order allowed by their locks.
           </p>
         ) : (
           <ul style={{ listStyle: "none", padding: 0, margin: "0 0 10px 0", display: "flex", flexDirection: "column", gap: "6px" }}>

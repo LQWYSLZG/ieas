@@ -1,3 +1,4 @@
+import { useToolSetting } from "../../../../platform/workspace/tool-settings";
 /**
  * LineBalancerPanel: Line balancing UI for the Factory Floor Simulator.
  *
@@ -24,7 +25,7 @@ const WITHIN_TAKT_COLOR = "#28a745";
 
 export function LineBalancerPanel() {
   const { layout, dispatch } = useLayout();
-  const [taktTime, setTaktTime] = useState<number>(60);
+  const [taktTime, setTaktTime] = useToolSetting<number>("LineBalancerPanel.taktTime", 60);
   const [proposal, setProposal] = useState<LineBalanceProposal | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -86,7 +87,7 @@ export function LineBalancerPanel() {
             padding: "7px 14px",
             borderRadius: "4px",
             border: "none",
-            background: !taktValid || isLoading ? "rgba(255,255,255,0.12)" : "#3d5afe",
+            background: !taktValid || isLoading ? "rgba(255,255,255,0.12)" : "#2d5a8e",
             color: "#fff",
             fontSize: "0.82rem",
             fontWeight: 600,
@@ -198,7 +199,7 @@ export function LineBalancerPanel() {
               padding: "7px 14px",
               borderRadius: "4px",
               border: "none",
-              background: "#28a745",
+              background: "#2d5a8e",
               color: "#fff",
               fontSize: "0.82rem",
               fontWeight: 600,

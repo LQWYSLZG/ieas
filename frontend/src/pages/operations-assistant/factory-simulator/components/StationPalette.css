@@ -9,7 +9,7 @@
 }
 
 .element-palette__title {
-  color: #d4a017;
+  color: var(--app-accent, #a8c7e7);
   font-size: 0.82rem;
   font-weight: 600;
   margin: 0;

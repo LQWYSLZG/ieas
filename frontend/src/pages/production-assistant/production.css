@@ -1,0 +1,168 @@
+.assistant-page.sc-app-shell.production-workspace {
+  --workspace-muted: #cfc2da;
+  --workspace-panel-start: #282033;
+  --workspace-panel-end: #211a2c;
+  --workspace-panel-border: #4c3c63;
+  --workspace-control: #2b213a;
+  --workspace-control-text: #f0e4fb;
+  --workspace-control-border: #685287;
+  --workspace-on-accent: #24182e;
+  --workspace-accent: #dcc5f2;
+  --workspace-accent-hover: #ebd8fb;
+  --workspace-focus: #e6cbfc;
+  --workspace-table-line: #483951;
+  --workspace-table-head: #30243e;
+  --workspace-table-text: #efe0ff;
+  --workspace-surface: #231c30;
+  --workspace-inset: #191321;
+  --workspace-upload-border: #80689c;
+  --workspace-edge: #4c3c63;
+  --workspace-file: #191321;
+  --workspace-grid: #524362;
+  --workspace-row-odd: #241c30;
+  --workspace-row-even: #1e1829;
+  --workspace-row-label: #2b213a;
+  --workspace-link: #e0cafa;
+  --workspace-active: #3c2b50;
+  --workspace-active-border: #9779b8;
+  --workspace-icon: #dcc5f2;
+  --workspace-group: #beabcf;
+  --app-accent: var(--workspace-accent);
+  --app-line: var(--workspace-control-border);
+  --app-tint: var(--workspace-control);
+  color: #f1eaf7;
+  color-scheme: dark;
+  background: var(--empty-workspace);
+}
+
+.production-workspace .sc-app-nav {
+  background: linear-gradient(170deg, var(--empty-nav-top), var(--empty-nav-base) 72%);
+  border-color: var(--empty-nav-edge);
+}
+.production-workspace .sc-sidebar-identity { color: #d6b7f5; }
+.production-workspace .sc-app-nav nav a { color: #c9badb; }
+.production-workspace .sc-app-nav nav a:is(:hover, [aria-current]) {
+  color: var(--workspace-control-text);
+  background: var(--workspace-active);
+}
+.production-workspace .sc-app-nav nav a[aria-current] { border-color: var(--workspace-control-border); }
+.production-workspace .production-confirm { margin: 0 0 16px; }
+.production-workspace .sc-reset-toast {
+  background: var(--workspace-control);
+  border-color: var(--workspace-active-border);
+}
+.production-workspace .sc-reset-toast .sc-tool-icon { width: 23px; height: 23px; }
+.production-workspace :is(a, summary, .sc-scroll):focus-visible {
+  outline: 2px solid var(--workspace-focus);
+  outline-offset: 3px;
+}
+
+.production-actions, .production-scenario {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.production-actions { align-items: center; }
+.production-scenario { align-items: end; }
+.production-workspace .production-actions a {
+  color: var(--workspace-control-text);
+  background: var(--workspace-control);
+  border: 1px solid var(--workspace-control-border);
+  border-radius: 4px;
+  padding: 9px 12px;
+  text-decoration: none;
+}
+.production-workspace .production-actions a:hover { background: var(--workspace-active); }
+.production-workspace .production-actions .production-primary {
+  background: var(--workspace-accent);
+  border-color: var(--workspace-accent);
+  color: var(--workspace-on-accent);
+  font-weight: 600;
+}
+.production-workspace :is(input, select) { max-width: 100%; }
+.production-workspace .sc-loaded-file > span { min-width: 0; overflow-wrap: anywhere; }
+.production-workspace .sc-loaded-file button { white-space: nowrap; }
+.production-workspace .sc-upload-help .sc-reference-table td { width: auto; color: var(--workspace-control-text); }
+.production-workspace .sc-upload-help details .production-actions { margin-block: 12px; }
+.production-workspace .sc-upload-help > details:last-child { margin-bottom: 0; }
+.production-workspace .sc-import > :is(.production-actions, .production-error) { margin-block: 12px 0; }
+
+.production-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.production-workspace .production-summary > div {
+  margin: 0;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--workspace-edge);
+  border-radius: 6px;
+  background: var(--workspace-inset);
+}
+.production-summary strong { display: block; font-size: 22px; color: var(--workspace-accent); }
+.production-summary span { font-size: 13px; color: var(--workspace-muted); }
+
+.production-workspace section.sc-quality-table {
+  min-width: 0;
+  margin: 0 0 20px;
+  padding: clamp(15px, 2vw, 28px);
+  border: 1px solid var(--workspace-panel-border);
+  border-radius: 12px;
+  background: linear-gradient(125deg, var(--workspace-panel-start), var(--workspace-panel-end));
+}
+.production-workspace .sc-quality-table h2 { font-size: 22px; }
+.production-workspace .sc-scroll table { width: max-content; min-width: 100%; }
+.production-workspace .sc-scroll th { white-space: nowrap; }
+.production-workspace .sc-scroll td { white-space: normal; max-width: 24rem; overflow-wrap: anywhere; }
+.production-workspace .sc-scroll tbody tr:nth-child(even) td { background: var(--workspace-row-even); }
+
+@media (max-width: 700px) {
+  .production-workspace .sc-reset-control[data-tooltip]::after {
+    max-width: min(240px, 70vw);
+    white-space: normal;
+  }
+}
+.batch-editor form { margin-block-start: 1rem; }
+.batch-editor label { display: grid; gap: .4rem; min-width: 0; }
+.batch-editor input, .batch-editor select { min-height: 42px; }
+.batch-editor .production-error { flex-basis: 100%; }
+
+.sc-help-downloads { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 12px; }
+
+/* Planning worksheets share the inventory interaction pattern and the planning palette. */
+.production-workspace .pp-desk {
+  display:grid;grid-template-columns:minmax(190px,.31fr) minmax(0,1fr);
+  align-items:start;gap:clamp(12px,1.5vw,22px);margin-block:1rem;min-width:0
+}
+.pp-desk > a {grid-column:1/-1}
+.production-workspace .pp-desk > .sc-panel,.production-workspace .pp-results > .sc-panel {margin:0}
+.production-workspace .pp-rail,.pp-results,.production-workspace .pp-rail :is(.pp-material-toolbar,.production-scenario) {
+  display:grid;align-content:start;gap:14px;min-width:0
+}
+.production-workspace .pp-rail {background:linear-gradient(150deg,var(--workspace-active),var(--workspace-panel-end) 72%)}
+.production-workspace .pp-rail :is(h2,p) {margin:0}
+.production-workspace .pp-rail label,.production-workspace .pp-rail .sc-field {display:grid;gap:5px;min-width:0}
+.production-workspace .pp-rail select,.production-workspace .pp-rail input {box-sizing:border-box;width:100%;min-width:0}
+.production-workspace .pp-rail .production-actions button {width:100%}
+.production-workspace .pp-actions,.pp-snapshot .production-scenario {display:flex;gap:.65rem;align-items:center;flex-wrap:wrap}
+.production-workspace .pp-actions {margin-block: .85rem}
+.pp-board > .pp-actions {justify-content:space-between}
+.pp-board > .pp-actions .pp-board-switch {margin:0}
+.production-workspace .pp-snapshot {margin-block:.8rem}
+.pp-snapshot .sc-field {display:flex;align-items:center;gap:.65rem;flex-wrap:wrap}
+.production-workspace .iw-dialog {background:var(--workspace-surface);border-color:var(--workspace-panel-border);color:var(--workspace-control-text)}
+.production-workspace .iw-dialog-head {background:var(--workspace-panel-start);border-color:var(--workspace-edge)}
+.production-workspace .iw-dialog :is(button:not(.term-help),select,input) {background-color:var(--workspace-control);border-color:var(--workspace-control-border);color:var(--workspace-control-text)}
+.production-workspace .iw-dialog dt {color:var(--workspace-muted)}
+.production-workspace .iw-dialog .sc-quality-table,.production-workspace .sc-panel .sc-quality-table {
+  margin:0;padding:0;background:transparent;border:0
+}
+.production-workspace .iw-dialog-body {gap:1rem}
+.production-workspace .pp-readiness {margin:1rem 0;display:grid;gap:.65rem}
+.pp-readiness>div {display:flex;align-items:baseline;gap:1.5rem;flex-wrap:wrap}
+.pp-readiness dt {min-width:10rem;font-weight:600}
+.pp-readiness dd {margin:0;color:var(--workspace-muted)}
+.production-workspace .pp-board .pp-day button:not(.pp-batch){margin-block:.5rem}
+@media(max-width:990px){.production-workspace .pp-desk{grid-template-columns:minmax(0,1fr)}}

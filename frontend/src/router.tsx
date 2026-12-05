@@ -8,7 +8,7 @@
  * - Unmatched paths fall through to NotFoundPage
  */
 
-import { createBrowserRouter, RouteObject } from "react-router-dom";
+import { createBrowserRouter, Navigate, RouteObject } from "react-router-dom";
 import { appRegistry } from "./config/appRegistry";
 import { SuiteShell } from "./App";
 import { LandingPage } from "./pages/LandingPage";
@@ -16,6 +16,9 @@ import { NotFoundPage } from "./pages/NotFoundPage";
 import { lazy, Suspense } from "react";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { LoadingSpinner } from "./components/LoadingSpinner";
+
+const EmptyAssistantWorkspace = lazy(() => import("./pages/EmptyAssistantWorkspace"));
+const DatasetManager = lazy(() => import("./pages/DatasetManager"));
 
 const SupplyWorkspace = lazy(() => import("./pages/inventory-assistant/Workspace"));
 
@@ -33,9 +36,10 @@ const LazyFactorySimulator = lazy(
 // or base rewritten, so the browser requested a missing path in production.
 // To add a future active module: add one line here mapping its id to the same
 // static import() pattern, then set the registry entry status to "active".
-const moduleComponents: Record<string, ReturnType<typeof lazy>> = {
+const moduleComponents: Record<string, React.ComponentType> = {
   "inventory-assistant": lazy(() => import("./pages/inventory-assistant/index")),
-  "operations-assistant": lazy(() => import("./pages/operations-assistant/index")),
+  "production-assistant": lazy(() => import("./pages/production-assistant/ProductionWorkspace")),
+  "quality-assistant": () => <EmptyAssistantWorkspace id="quality-assistant" />,
 };
 
 const appRoutes: RouteObject[] = appRegistry
@@ -67,9 +71,12 @@ export const router = createBrowserRouter(
       children: [
         { index: true, element: <LandingPage /> },
         ...appRoutes,
+        { path: "/shared-datasets", element: <Navigate to="/database-management" replace /> },
+        { path: "/database-management", element: <ErrorBoundary><Suspense fallback={<LoadingSpinner />}><DatasetManager /></Suspense></ErrorBoundary> },
+        { path: "/inventory-assistant/materials-lots", element: <Navigate to="/production-assistant?view=materials-lots" replace /> },
         { path: "/inventory-assistant/:workspace", element: <ErrorBoundary><Suspense fallback={<LoadingSpinner />}><SupplyWorkspace /></Suspense></ErrorBoundary> },
         {
-          path: "/operations-assistant/factory-simulator",
+          path: "/operations-assistant/:tool?",
           element: (
             <ErrorBoundary>
               <Suspense fallback={<LoadingSpinner />}>

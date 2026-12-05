@@ -1,0 +1,10 @@
+.sc-app-shell button.term-help, .sc-app-shell button.term-help:hover {
+  display: inline; min-height: 0; min-width: 0; padding: 0; margin: 0; border: 0;
+  color: inherit; background: transparent; font: inherit; letter-spacing: inherit; text-align: inherit;
+  text-decoration: underline dotted; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: .2em; cursor: help; box-shadow: none;
+}
+.sc-app-shell .term-help:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.term-definition { position: fixed; z-index: 10000; box-sizing: border-box; padding: 10px 13px; border: 1px solid #767973;
+  border-radius: 6px; background: #202320; color: #f6f6ef; font: 400 .875rem/1.45 system-ui,sans-serif;
+  box-shadow: 0 5px 20px #0005; }

@@ -1,6 +1,25 @@
 """Executed in the exact shipped Pyodide runtime by test-supply-engine.cjs."""
 import unittest, itertools
 class ForecastTests(unittest.TestCase):
+ def test_aggregation_and_eligibility(self):
+  y=np.array([0,0,12]*10,dtype=float)
+  np.testing.assert_allclose(aggregated_demand(y,5),[4]*5)
+  self.assertIn('ADIDA',forecast_candidates(y)[0])
+  self.assertNotIn('ADIDA',forecast_candidates(np.zeros(16))[0])
+  self.assertNotIn('ADIDA',forecast_candidates(np.ones(48))[0])
+  self.assertNotIn('ADIDA',forecast_candidates(np.array([3,3,0,3,3]*4))[0])
+  self.assertNotIn('Theta',forecast_candidates(np.ones(11))[0])
+  np.testing.assert_allclose(prediction(np.ones(24)*9,6,'Theta'),9.,atol=.001)
+ def test_repeating_year_with_partial_second_year(self):
+  cycle=[42,38,34,29,26,27,32,38,48,62,77,91]
+  history=(cycle*2)[:21]
+  r=forecasting({'values':history,'horizon':3})
+  self.assertEqual(r['model'],'Seasonal naive')
+  self.assertEqual({m['Origins'] for m in r['validation']},{4})
+  np.testing.assert_allclose([v['Forecast units'] for v in r['forecast']],cycle[9:])
+  self.assertEqual(r['test'][0]['MAE'],0)
+  changed=forecasting({'values':history[:-3]+[300,2,5],'horizon':3})
+  self.assertEqual(r['validation'],changed['validation'])
  def test_constant(self):
   r=forecasting({'values':[10]*36,'horizon':3})
   self.assertTrue(all(abs(x['Forecast units']-10)<1e-5 for x in r['forecast']))
@@ -9,6 +28,23 @@ class ForecastTests(unittest.TestCase):
   values=[12,18,24,21,15,12]*6
   a=forecasting({'values':values,'horizon':3});b=forecasting({'values':values[:-3]+[999,999,999],'horizon':3})
   self.assertEqual(a['model'],b['model']);self.assertEqual(a['validation'],b['validation'])
+ def test_long_history_horizon_and_ridge(self):
+  y=[20+(i%12)*2+i//12 for i in range(96)]
+  result=forecasting({'values':y,'horizon':12})
+  self.assertEqual(len(result['testRows']),12)
+  self.assertEqual(len(result['forecast']),12)
+  self.assertTrue(all(r['Horizon']==12 for r in result['validation']))
+  self.assertIn('Lagged ridge regression',[r['Model'] for r in result['validation']])
+  changed=forecasting({'values':y[:-12]+[900]*12,'horizon':12})
+  self.assertEqual(result['validation'],changed['validation'])
+  self.assertEqual(result['model'],changed['model'])
+ def test_ridge_constant(self):
+  np.testing.assert_allclose(prediction(np.full(60,7.),24,'Lagged ridge regression'),7.)
+ def test_minimum_history_long_horizon(self):
+  result=forecasting({'values':[0,1,0,3,2,0,0,4],'horizon':24})
+  self.assertEqual(len(result['forecast']),24)
+  self.assertEqual(len(result['testRows']),1)
+  self.assertNotIn('Lagged ridge regression',[r['Model'] for r in result['validation']])
  def test_zero(self):
   r=forecasting({'values':[0]*18,'horizon':4});self.assertIsNone(r['test'][0]['WAPE %'])
   self.assertTrue(all(x['Forecast units']==0 for x in r['forecast']))
@@ -44,6 +80,39 @@ class PlanTests(unittest.TestCase):
   i=self.item();i.update(onOrder=30,dueDays=3,backorders=5)
   r=planning({'items':[i],'options':self.options()});final=r['schedule'][-1]
   self.assertAlmostEqual(final['Projected balance'],10-5+30+r['review'][0]['Order units']-28*10)
+ def test_snapshot_precedes_demand_history(self):
+  request={'items':[self.item(observations=0)],'options':self.options()}
+  plan=planning(request)
+  self.assertIn('Demand history needed',plan['review'][0]['Status'])
+  self.assertEqual(plan['review'][0]['Order units'],0)
+  self.assertEqual(plan['schedule'],[])
+  with self.assertRaisesRegex(ValueError,'Resolve missing demand'):
+   policy_review(request)
+ def test_late_receipt_and_bridge(self):
+  i=self.item();i.update(mean=10,std=0,lead=3,stock=0,onOrder=100,dueDays=20,pack=1,moq=0)
+  p=planning({'items':[i],'options':self.options()})['review'][0]
+  self.assertEqual((p['Order units'],p['First shortage day'],p['Order by day']),(100,1,0))
+  self.assertIn('Expedite',p['Reason'])
+  i.update(dueDays=5,stock=30)
+  p=planning({'items':[i],'options':self.options()})['review'][0]
+  self.assertEqual(p['Order units'],10)
+  self.assertEqual(p['Reason'],'Prevent stockout')
+  self.assertEqual(p['First shortage day'],15)  # Outside the 10-day protection period.
+  i.update(dueDays=4)
+  p=planning({'items':[i],'options':self.options()})['review'][0]
+  self.assertEqual(p['Order units'],0)
+  self.assertEqual(p['Status'],'Covered')
+ def test_policy_orders_and_rounding(self):
+  items=[self.item(),dict(self.item(),item='B',cost=8,std=9,unit='EA')]
+  items[0]['unit']='EA'
+  req=dict(items=items,options=self.options())
+  compare=policy_review(req)
+  for row,plan in zip(compare['rows'],compare['plan']['review']):
+   self.assertEqual(row['Safety units'],plan['Safety stock'])
+   self.assertEqual(row['Proposed order'],plan['Order units'])
+   self.assertEqual(plan['Order units']%plan['Pack'],0)
+  items[0]['unit']='KG'
+  with self.assertRaises(ValueError):policy_review(req)
  def test_budget_discrete(self):
   a=self.item();b=self.item();b.update(item='B',cost=3,moq=30,pack=5,priority=2)
   opt=self.options();opt['budget']=101

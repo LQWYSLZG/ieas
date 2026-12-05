@@ -62,7 +62,7 @@ class _Constraints:
 def _small_feasible_layout() -> Layout:
     """A small single-line layout: source -> st-a -> st-b -> sink.
 
-    Two light operations against a comfortable 20s takt, so the PuLP/CBC solve
+    Two automated tasks and one spare machine against a comfortable 20s takt, so the PuLP/CBC solve
     finds a feasible, buildable proposal quickly. One LineInfo supplies the takt
     so no SimulationConfig fallback is needed.
     """
@@ -75,10 +75,10 @@ def _small_feasible_layout() -> Layout:
                 x=100.0,
                 y=50.0,
                 cycle_time=1.0,
-                num_machines=1,
+                num_machines=2,
                 operators_required=1,
                 line_ids=["L1"],
-                operations=[Operation(name="drill", cycle_time=5.0, operators_required=1)],
+                operations=[Operation(name="drill", cycle_time=5.0, operators_required=0)],
             ),
             Station(
                 id="st-b",
@@ -89,7 +89,7 @@ def _small_feasible_layout() -> Layout:
                 num_machines=1,
                 operators_required=1,
                 line_ids=["L1"],
-                operations=[Operation(name="weld", cycle_time=5.0, operators_required=1)],
+                operations=[Operation(name="weld", cycle_time=5.0, operators_required=0)],
             ),
         ],
         sinks=[Sink(id="snk", name="Sink", x=300.0, y=0.0, line_id="L1")],

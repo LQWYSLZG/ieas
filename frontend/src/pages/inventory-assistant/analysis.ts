@@ -25,7 +25,7 @@ function groups<T>(rows: T[], key: (r: T) => string) {
   }
   return m;
 }
-function months(rows: Sale[]) {
+export function monthlyDemand(rows: Sale[]) {
   const m = new Map<number, number>();
   for (const s of rows)
     if (s.day !== null) {
@@ -43,7 +43,7 @@ export function rank(sales: Sale[], byValue = false) {
     ),
   ]
     .map(([item, records]) => {
-      const monthly = months(records),
+      const monthly = monthlyDemand(records),
         q = monthly.map((x) => x[1]),
         cv = q.length ? std(q) / mean(q) : null;
       return {
@@ -229,7 +229,7 @@ export function plan(
     const records = byItem.get(r.item) ?? [],
       recent = records.filter((s) => s.day! >= last - window);
     if (!recent.length) continue;
-    const q = months(records).map((x) => x[1]),
+    const q = monthlyDemand(records).map((x) => x[1]),
       daily =
         q.length >= 3
           ? round(Math.max(0, (q[q.length - 1] + slope(q) * 0.5) / 30), 4)

@@ -8,6 +8,7 @@
 
 import { useState, useCallback, useEffect, useRef } from "react";
 import { Outlet } from "react-router-dom";
+import { workspace } from "./platform/workspace/store";
 import { Sidebar } from "./components/Sidebar";
 import "./styles/theme.css";
 
@@ -34,6 +35,27 @@ export function SuiteShell() {
 
     document.addEventListener("click", handleOutsideClick, true);
     return () => document.removeEventListener("click", handleOutsideClick, true);
+  }, [sidebarOpen, closeSidebar]);
+
+  useEffect(() => {
+    function protectImports(event: BeforeUnloadEvent) {
+      if (!workspace.list().length) return;
+      event.preventDefault();
+      event.returnValue = "";
+    }
+    window.addEventListener("beforeunload", protectImports);
+    return () => window.removeEventListener("beforeunload", protectImports);
+  }, []);
+
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    function onEscape(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      closeSidebar();
+      sidebarToggleRef.current?.focus();
+    }
+    document.addEventListener("keydown", onEscape);
+    return () => document.removeEventListener("keydown", onEscape);
   }, [sidebarOpen, closeSidebar]);
 
   const toggleSidebar = useCallback(() => {

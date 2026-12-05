@@ -1,3 +1,4 @@
+import { ToolSettings, useToolSetting } from "../../../../platform/workspace/tool-settings";
 /**
  * FactorySimulatorPage - Top-level page for the Factory Floor Simulator.
  *
@@ -8,7 +9,11 @@
  */
 
 import { useState, useEffect, useRef } from "react";
-import { Link } from "react-router-dom";
+import { Link, Navigate, useParams } from "react-router-dom";
+import { WorkspaceSidebar } from "../../../../components/WorkspaceSidebar";
+import { manufacturingImportId, workspace } from "../../../../platform/workspace/store";
+import "../../../inventory-assistant/workspace.css";
+import { ToolIcon } from "../../../inventory-assistant/ToolIcon";
 import { LayoutProvider, useLayout } from "../context/LayoutContext";
 import { isApiError } from "../../../../lib/apiClient";
 import { warmUpBackend } from "../../../../lib/warmup";
@@ -21,6 +26,7 @@ import { HelpIcon } from "./HelpIcon";
 import { ExpandedViewModal } from "./ExpandedViewModal";
 import { ResultsExpandedView } from "./ResultsExpandedView";
 import { RecommendationsList } from "./RecommendationsList";
+import { collectOperations, defaultPrecedence } from "./ConstraintsForm";
 import { AutoOptimizeExpandedView } from "./AutoOptimizeExpandedView";
 import type { Layout, OptimizeConstraints, OptimizeResponse, SimulationResult } from "../types";
 import { applyOptimizeProposal } from "../utils/applyOptimize";
@@ -146,7 +152,7 @@ export function defaultOptimizeConstraints(layout: Layout): OptimizeConstraints 
     return [{ operation: `${s.id} 0`, station_id: s.id }];
   });
   return {
-    precedence: [],
+    precedence: defaultPrecedence(collectOperations(layout)),
     locks,
     operator_cap: 0,
     machine_cap: 0,
@@ -163,11 +169,26 @@ type WorkflowStage = "Setup" | "Simulate" | "Optimize";
 const STAGES: WorkflowStage[] = ["Setup", "Simulate", "Optimize"];
 
 function FactorySimulatorContent() {
-  const [stage, setStage] = useState<WorkflowStage>("Setup");
-  const [simulationResult, setSimulationResult] = useState<SimulationResult | null>(null);
+  const { layout, dispatch } = useLayout();
+  // Line Settings state - user inputs
+  const [shiftsPerDay, setShiftsPerDay] = useToolSetting("FactorySimulatorPage.shiftsPerDay", 1);
+  const [hoursPerShift, setHoursPerShift] = useToolSetting("FactorySimulatorPage.hoursPerShift", 8);
+  const [breakMinutes, setBreakMinutes] = useToolSetting("FactorySimulatorPage.breakMinutes", 30);
+  const [dailyDemand, setDailyDemand] = useToolSetting("FactorySimulatorPage.dailyDemand", 400);
+
+  const runKey = [shiftsPerDay, hoursPerShift, breakMinutes, dailyDemand];
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const [importing, setImporting] = useState(false);
+  const [importReset, setImportReset] = useState(0);
+  const [selectedStage, setStage] = useToolSetting<WorkflowStage>(["stage", ...runKey], "Setup", layout);
+  const [simulationResult, setSimulationResult] = useToolSetting<SimulationResult | null>(["simulation", ...runKey], null, layout);
   const [isSimulating, setIsSimulating] = useState(false);
   const [simulationError, setSimulationError] = useState<string | null>(null);
-  const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
+  const [selectedElementId, setSelectedElementId] = useToolSetting<string | null>("FactorySimulatorPage.selectedElementId", null);
 
   // Auto-Optimize state (task 13). optimizeState drives the Optimize-stage UI
   // (idle -> running -> review, or -> error); optimizeResponse holds the stored
@@ -178,9 +199,10 @@ function FactorySimulatorContent() {
   // 1.2). Task 13.2 adds the in-progress indicator, the 30s timeout message, and
   // the failure/re-enable handling on top of this state.
   const [optimizeState, setOptimizeState] = useState<OptimizeState>("idle");
+  const proposalSource = useRef<Layout | null>(null);
   const [optimizeResponse, setOptimizeResponse] = useState<OptimizeResponse | null>(null);
   const [optimizeError, setOptimizeError] = useState<string | null>(null);
-  const [optimizeConstraints, setOptimizeConstraints] = useState<OptimizeConstraints | null>(null);
+  const [optimizeConstraints, setOptimizeConstraints] = useToolSetting<OptimizeConstraints | null>("optimization-constraints", null, layout);
   const [showConstraints, setShowConstraints] = useState(false);
 
   // Expanded-view overlay state. null means the overlay is closed and only the
@@ -207,19 +229,15 @@ function FactorySimulatorContent() {
   // change landed.
   const [showApplyDone, setShowApplyDone] = useState(false);
 
-  // Line Settings state - user inputs
-  const [shiftsPerDay, setShiftsPerDay] = useState(1);
-  const [hoursPerShift, setHoursPerShift] = useState(8);
-  const [breakMinutes, setBreakMinutes] = useState(30);
-  const [dailyDemand, setDailyDemand] = useState(400);
-
   // Calculated values
   const netSecondsPerDay = shiftsPerDay * ((hoursPerShift * 3600) - (breakMinutes * 60));
   const taktTime = netSecondsPerDay > 0 && dailyDemand > 0 ? netSecondsPerDay / dailyDemand : 60;
   const targetThroughput = taktTime > 0 ? 3600 / taktTime : 60;
   const shiftDuration = hoursPerShift - (breakMinutes / 60);
 
-  const { layout, dispatch } = useLayout();
+  const hasLayoutData = !!(layout.stations.length || layout.sources.length || layout.buffers.length ||
+    layout.sinks.length || layout.operator_pools.length || layout.floor_plan);
+  const stage = hasLayoutData ? selectedStage : "Setup";
 
   // Full restart: wipe the layout (elements, connections, uploaded floor plan /
   // time study), scenarios, results, selection, and any errors, and return to
@@ -227,6 +245,8 @@ function FactorySimulatorContent() {
   // and a success toast confirms completion afterward.
   function performRestart() {
     dispatch({ type: "CLEAR" });
+    workspace.remove(manufacturingImportId);
+    setImportReset(count => count + 1);
     setSimulationResult(null);
     setSimulationError(null);
     setSelectedElementId(null);
@@ -262,6 +282,7 @@ function FactorySimulatorContent() {
   }, []);
 
   async function handleRunSimulation() {
+    if (importing) return;
     setIsSimulating(true);
     setSimulationError(null);
     setIsWakingServer(false);
@@ -302,6 +323,7 @@ function FactorySimulatorContent() {
           timeout: 90_000,
         }
       );
+      if (!mounted.current) return;
       setSimulationResult(result);
       setStage("Simulate");
     } catch (err: unknown) {
@@ -373,6 +395,7 @@ function FactorySimulatorContent() {
   // sole path in the whole Auto-Optimize flow that dispatches a layout-mutating
   // action is handleApplyOptimize -> applyOptimizeProposal.
   async function handleOptimize(constraints: OptimizeConstraints) {
+    if (importing) return;
     // Req 1.5: validate required inputs first and name each missing one.
     const missing = checkRequiredInputs(layout, taktTime);
     if (missing.length > 0) {
@@ -405,10 +428,11 @@ function FactorySimulatorContent() {
               takt_time: taktTime,
             },
           },
-          // Client stops waiting at 30 seconds (Req 1.3, 1.6, 12.4).
-          timeout: 30_000,
+          // The backend has a 30-second solver budget plus two simulation screens.
+          timeout: 60_000,
         }
       );
+      proposalSource.current = layout;
       setOptimizeResponse(res);
       setOptimizeState("review");
     } catch (err: unknown) {
@@ -490,7 +514,12 @@ function FactorySimulatorContent() {
    * review is closed (Req 9.6).
    */
   function handleApplyOptimize() {
-    const proposed = optimizeResponse?.proposed_layout ?? null;
+    const reviewable = optimizeResponse?.status === "optimal" || optimizeResponse?.status === "feasible_timeout";
+    if (!reviewable || !optimizeResponse.before_metrics || !optimizeResponse.after_metrics || proposalSource.current !== layout) {
+      setOptimizeError("Run Auto-Optimize again to review a verified proposal for this layout.");
+      return;
+    }
+    const proposed = optimizeResponse.proposed_layout;
     const applied = applyOptimizeProposal(layout, proposed, dispatch);
     if (!applied) {
       setOptimizeError(
@@ -516,36 +545,35 @@ function FactorySimulatorContent() {
 
   return (
     <div className="factory-simulator-page">
-      {/* Header row */}
-      <header className="factory-simulator-header">
-        <div style={{ display: "flex", alignItems: "center", gap: "1rem" }}>
-          <Link to="/operations-assistant" className="factory-simulator-back-link" aria-label="Back to Manufacturing Operations" title="Back to Manufacturing Operations">
-            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path d="M20 12H4m7-7-7 7 7 7" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </Link>
-          <h1 className="factory-simulator-title">Factory Floor Simulator</h1>
+      <header className="factory-simulator-header sc-tool-header">
+        <div>
+          <h1 className="factory-simulator-title"><ToolIcon tool="factory-simulator" />Factory Floor Simulator</h1>
+          <p>Simulate a production line to measure throughput, queues and bottlenecks.</p>
         </div>
       </header>
 
-      {/* Top row: the Time Study import panel (left) and the 3-step tabs (right)
-          on the same horizon above the canvas. The tabs block is fixed to the
-          width of the right-side panel below it so their right edges align; the
-          import slot fills the remaining width. The importer only appears during
-          Setup (it rebuilds the layout); when hidden, the tabs stay right. */}
       <div className="factory-simulator-top-row">
-        {/* Left slot: the importer during Setup, otherwise an empty spacer that
-            holds the space so the tabs stay pinned to the right (matching the
-            panel width below) across all stages. */}
         <div className="factory-simulator-import-slot">
-          {stage === "Setup" && <TimeStudyImporter />}
+          {stage === "Setup" && (
+            <TimeStudyImporter
+              key={importReset}
+              blocked={isSimulating || optimizeState === "running"}
+              onBusyChange={setImporting}
+              onImported={() => {
+                setSimulationResult(null);
+                setSimulationError(null);
+                setSelectedElementId(null);
+                setExpandedView(null);
+                setStage("Setup");
+                resetOptimizeReview();
+              }}
+            />
+          )}
         </div>
-
-        {/* Restart - sits between the import panel and the 3-step tabs. Wipes
-            everything and returns to Setup. */}
         <button
           type="button"
           className="factory-simulator-restart"
+          disabled={importing}
           onClick={() => setShowRestartConfirm(true)}
           title="Restart: clear all elements, connections, uploaded files, results and scenarios"
         >
@@ -553,13 +581,14 @@ function FactorySimulatorContent() {
           <span className="factory-simulator-restart-label">Restart</span>
         </button>
 
-        <nav className="factory-simulator-stages">
+        {hasLayoutData && <nav className="factory-simulator-stages">
           <ol className="factory-simulator-stage-list" role="tablist">
             {STAGES.map((s, index) => (
               <li key={s} role="presentation">
                 <button
                   role="tab"
                   aria-selected={stage === s}
+                  disabled={importing && stage !== s}
                   className={`factory-simulator-stage-tab ${stage === s ? "factory-simulator-stage-tab--active" : ""}`}
                   onClick={() => setStage(s)}
                   type="button"
@@ -570,7 +599,7 @@ function FactorySimulatorContent() {
               </li>
             ))}
           </ol>
-        </nav>
+        </nav>}
       </div>
 
       {/* 3-panel layout - same structure for all stages */}
@@ -579,7 +608,7 @@ function FactorySimulatorContent() {
         <aside className="factory-simulator-palette" style={{ opacity: stage !== "Setup" ? 0.5 : 1, pointerEvents: stage !== "Setup" ? "none" : "auto" }}>
           {/* Line Settings */}
           <div style={{ marginBottom: "12px", paddingBottom: "12px", borderBottom: "1px solid #2d5a8e" }}>
-            <h3 style={{ color: "#d4a017", fontSize: "0.82rem", fontWeight: 600, letterSpacing: "0.5px", marginBottom: "8px" }}>Line Settings</h3>
+            <h3 style={{ color: "var(--app-accent)", fontSize: "0.82rem", fontWeight: 600, letterSpacing: "0.5px", marginBottom: "8px" }}>Line Settings</h3>
             <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
               <label style={{ fontSize: "0.78rem", color: "#a8b8e8", display: "flex", alignItems: "center" }}>
                 Shifts per Day <HelpIcon text="Number of production shifts per day (1, 2, or 3)." />
@@ -605,15 +634,15 @@ function FactorySimulatorContent() {
             <div style={{ marginTop: "10px", padding: "8px", background: "rgba(45, 90, 142, 0.15)", borderRadius: "6px", border: "1px solid rgba(45, 90, 142, 0.3)" }}>
               <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.73rem", marginBottom: "4px" }}>
                 <span style={{ color: "#b0c8e0" }}>Takt Time</span>
-                <span style={{ color: "#d4a017", fontWeight: 600 }}>{taktTime.toFixed(1)}s</span>
+                <span style={{ color: "var(--app-accent)", fontWeight: 600 }}>{taktTime.toFixed(1)}s</span>
               </div>
               <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.73rem", marginBottom: "4px" }}>
                 <span style={{ color: "#b0c8e0" }}>Throughput Target</span>
-                <span style={{ color: "#d4a017", fontWeight: 600 }}>{targetThroughput.toFixed(1)} u/hr</span>
+                <span style={{ color: "var(--app-accent)", fontWeight: 600 }}>{targetThroughput.toFixed(1)} u/hr</span>
               </div>
               <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.73rem" }}>
                 <span style={{ color: "#b0c8e0" }}>Net Productive Time</span>
-                <span style={{ color: "#d4a017", fontWeight: 600 }}>{shiftDuration.toFixed(1)} hrs</span>
+                <span style={{ color: "var(--app-accent)", fontWeight: 600 }}>{shiftDuration.toFixed(1)} hrs</span>
               </div>
             </div>
           </div>
@@ -639,7 +668,7 @@ function FactorySimulatorContent() {
           <button
             type="button"
             onClick={handleRunSimulation}
-            disabled={isSimulating || stage !== "Setup"}
+            disabled={importing || isSimulating || stage !== "Setup"}
             style={{ width: "100%", padding: "9px", marginBottom: "10px", background: stage === "Setup" ? "#2d5a8e" : "#1a2a3a", color: stage === "Setup" ? "#fff" : "#6c757d", border: stage === "Setup" ? "none" : "1px solid #2d5a8e", borderRadius: "6px", cursor: stage === "Setup" && !isSimulating ? "pointer" : "not-allowed", fontWeight: 600, fontSize: "0.82rem", opacity: stage !== "Setup" ? 0.5 : 1 }}
           >
             {isSimulating ? "Simulating..." : "▶ Run Simulation"}
@@ -665,7 +694,7 @@ function FactorySimulatorContent() {
                   it issues no backend request (Req 1.6). The compact
                   ResultsPanel body below stays unchanged (Reqs 3.1, 3.3). */}
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px", gap: "8px" }}>
-                <h3 style={{ color: "#d4a017", margin: 0, fontSize: "0.9rem" }}>Results</h3>
+                <h3 style={{ color: "var(--app-accent)", margin: 0, fontSize: "0.9rem" }}>Results</h3>
                 <button
                   type="button"
                   aria-label="Expand results to full screen"
@@ -700,7 +729,7 @@ function FactorySimulatorContent() {
                   always available in the Optimize step, since the overlay hosts
                   Auto-Optimize even when there are no recommendations. */}
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", margin: "0 0 8px 0", gap: "8px" }}>
-                <h3 style={{ color: "#d4a017", margin: 0, fontSize: "0.9rem" }}>Recommendations</h3>
+                <h3 style={{ color: "var(--app-accent)", margin: 0, fontSize: "0.9rem" }}>Recommendations</h3>
                 <button
                   type="button"
                   aria-label="Expand recommendations and Auto-Optimize to full screen"
@@ -820,9 +849,24 @@ function FactorySimulatorContent() {
 }
 
 export default function FactorySimulatorPage() {
+  const { tool } = useParams();
+  const [menuOpen, setMenuOpen] = useState(false);
+  if (tool && tool !== "data" && tool !== "factory-simulator")
+    return <Navigate to="/operations-assistant" replace />;
   return (
-    <LayoutProvider>
-      <FactorySimulatorContent />
-    </LayoutProvider>
+    <div className="assistant-page assistant-operations sc-app-shell operations-workspace">
+      <WorkspaceSidebar title={<>Manufacturing<br />Operations</>} icon="/icons/operations-assistant.png" label="Manufacturing Operations tools" menuOpen={menuOpen}>
+        <button type="button" className="sc-mobile-menu" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>Tools menu</button>
+        <nav aria-label="Manufacturing tools">
+          <div className="sc-nav-group">TOOLBOX</div>
+          <Link to="/operations-assistant/factory-simulator" aria-current="page" onClick={() => setMenuOpen(false)}><ToolIcon tool="factory-simulator" />Factory Floor Simulator</Link>
+        </nav>
+      </WorkspaceSidebar>
+      <div className="sc-workspace-inner operations-simulator-pane">
+        <ToolSettings app="manufacturing"><LayoutProvider shared>
+          <FactorySimulatorContent />
+        </LayoutProvider></ToolSettings>
+      </div>
+    </div>
   );
 }

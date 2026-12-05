@@ -1,0 +1,9 @@
+.decision-plot { min-width: 0; margin: 18px 0; }
+.decision-plot figcaption { font-weight: 600; margin-bottom: 10px; }
+.decision-plot svg { display: block; width: 100%; height: auto; background: #151e19; border-radius: 5px; }
+.decision-plot svg text { fill: #cfdbd1; font: 12px system-ui,sans-serif; }
+.plot-grid { stroke: #36483e; } .plot-axis { stroke: #88998c; }
+.plot-series, .plot-events, .plot-readout { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin-top: 10px; }
+.plot-series i { display: inline-block; width: 18px; border-top: 3px solid; margin: 0 6px 3px 0; }
+.plot-series, .plot-readout { color: #cedbd2; font-size: .875rem; }
+.plot-readout label { display: inline-flex; gap: 8px; align-items: center; }

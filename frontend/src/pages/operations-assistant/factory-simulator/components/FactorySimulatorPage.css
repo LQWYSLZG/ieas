@@ -1,7 +1,7 @@
 /**
  * Factory Floor Simulator — Page styles
  * Uses app2 (Manufacturing Operations Assistant) blue theme:
- * Primary: #2d5a8e, Dark: #1a2a3a, Accent: #d4a017
+ * Primary: #2d5a8e, Dark: #1a2a3a, Accent: steel blue
  */
 
 .factory-simulator-page {
@@ -13,41 +13,20 @@
   flex-direction: column;
 }
 
-/* Header */
-.factory-simulator-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-bottom: 0.5rem;
+/* Use the workspace header spacing with the simulator's blue palette. */
+.operations-workspace .factory-simulator-title {
+  color: #e7f2ff;
+  font-weight: 550;
+  letter-spacing: -.035em;
+  margin: 0 0 8px;
 }
 
-.factory-simulator-back-link {
-  display: inline-grid;
-  place-items: center;
-  width: 48px;
-  height: 44px;
-  flex: none;
-  border: 1px solid #7799bb;
-  border-radius: 5px;
-  color: #c2d9ef;
-  background: #202b36;
-}
-.factory-simulator-back-link:is(:hover, :focus-visible) {
-  color: #fff;
-  background: #30465a;
-  border-color: #c2d9ef;
-}
-.factory-simulator-back-link:focus-visible {
-  outline: 2px solid #a8c7e7;
-  outline-offset: 3px;
-}
-
-.factory-simulator-title {
-  color: #d4a017;
-  font-size: 1.6rem;
-  font-weight: 700;
-  margin: 0;
+.operations-workspace .sc-tool-icon { color: var(--app-accent); }
+.operations-workspace .factory-simulator-header p {
+  margin: 6px 0 12px;
+  color: var(--app-muted);
+  font-size: 15px;
+  line-height: 1.6;
 }
 
 /* Top row: Time Study import (left) + 3-step tabs (right) on the same horizon.
@@ -65,27 +44,39 @@
 }
 
 .factory-simulator-import-slot {
+  display: flex;
   flex: 1 1 auto;
   min-width: 0;
 }
 /* When the importer sits inline in the top row, drop its own bottom margin so
    both items align on the same baseline. */
 .factory-simulator-import-slot .ts-importer {
+  flex-direction: column;
+  display: flex;
+  flex: 1;
+  min-width: 0;
   margin-bottom: 0;
-  height: 100%;
+}
+.factory-simulator-import-slot .ts-importer__bar {
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  min-height: 66px;
 }
 
-@media (max-width: 900px) {
+@container factory-pane (max-width: 790px) {
   .factory-simulator-top-row {
     flex-direction: column;
   }
   .factory-simulator-stages {
+    flex: 0 0 auto;
     width: 100%;
   }
+  .factory-simulator-restart { min-height: 42px; }
 }
 
 /* Restart button — sits between the import panel and the stage tabs, matching
-   the row's dark theme + gold top accent and stretched to the row height. */
+   the row's dark theme + blue top accent and stretched to the row height. */
 .factory-simulator-restart {
   flex: 0 0 auto;
   display: inline-flex;
@@ -95,7 +86,7 @@
   gap: 2px;
   padding: 0 14px;
   background: linear-gradient(#1c2a3a,#1c2a3a) padding-box,
-    linear-gradient(155deg,#d4a017,#2d5a8e 76%) border-box;
+    linear-gradient(155deg,var(--app-accent, #a8c7e7),#2d5a8e 76%) border-box;
   color: #b0c8e0;
   border: 1px solid transparent;
   border-radius: 8px;
@@ -106,9 +97,9 @@
   transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
 .factory-simulator-restart:hover {
-  background: rgba(212, 160, 23, 0.14);
+  background: rgba(168, 199, 231, 0.14);
   color: #fff;
-  border-color: #d4a017;
+  border-color: var(--app-accent, #a8c7e7);
 }
 .factory-simulator-restart-label {
   font-size: 0.66rem;
@@ -123,6 +114,7 @@
   margin-bottom: 0;
   flex: 0 0 320px;
   width: 320px;
+  height: 66px;
   display: flex;
   align-items: stretch;
 }
@@ -137,7 +129,7 @@
   padding: 4px;
   margin: 0;
   background: linear-gradient(#1a2a3a,#1a2a3a) padding-box,
-    linear-gradient(155deg,#d4a017,#2d5a8e 76%) border-box;
+    linear-gradient(155deg,var(--app-accent, #a8c7e7),#2d5a8e 76%) border-box;
   border-radius: 8px;
   border: 1px solid transparent;
   /* Fill the fixed 320px stages block so the tabs span the full width and the
@@ -173,7 +165,7 @@
 }
 .factory-simulator-stage-tab--active {
   background: #2d5a8e;
-  color: #d4a017;
+  color: var(--app-accent, #a8c7e7);
   font-weight: 600;
 }
 
@@ -189,7 +181,7 @@
   font-weight: 700;
 }
 .factory-simulator-stage-tab--active .factory-simulator-stage-number {
-  background: #d4a017;
+  background: var(--app-accent, #a8c7e7);
   color: #1a2a3a;
 }
 
@@ -205,12 +197,12 @@
   min-height: 0;
 }
 
-/* Shared shorter height for all three columns so the page doesn't grow tall.
-   Each column scrolls internally instead. */
+/* Reserve room for the workspace header, toolbar and bottom inset.
+   The side panels scroll internally and the canvas observes its container. */
 .factory-simulator-palette,
 .factory-simulator-canvas-area,
 .factory-simulator-properties {
-  height: 780px;
+  height: clamp(360px, calc(100svh - 270px), 720px);
 }
 
 .factory-simulator-palette {
@@ -266,7 +258,7 @@
 .factory-simulator-recommendations h2 {
   font-size: 0.92rem;
   font-weight: 600;
-  color: #d4a017;
+  color: var(--app-accent, #a8c7e7);
   margin: 0 0 0.75rem 0;
   letter-spacing: 0.5px;
 }
@@ -279,10 +271,16 @@
 }
 
 /* Responsive */
-@media (max-width: 1024px) {
+@container factory-pane (max-width: 900px) {
   .factory-simulator-setup-layout {
     flex-direction: column;
   }
+  .factory-simulator-setup-layout :is(.factory-simulator-palette, .factory-simulator-properties) {
+    width: 100%;
+    height: auto;
+    max-height: 440px;
+  }
+  .factory-simulator-canvas-area { flex: none; height: clamp(320px, 55svh, 520px); }
   .factory-simulator-simulate-layout {
     grid-template-columns: 1fr;
   }
@@ -306,7 +304,7 @@
 .factory-simulator-modal {
   width: min(420px, 92vw);
   background: linear-gradient(180deg, #1a2a3a 0%, #16222f 100%) padding-box,
-    linear-gradient(155deg,#d4a017,#2d5a8e 76%) border-box;
+    linear-gradient(155deg,var(--app-accent, #a8c7e7),#2d5a8e 76%) border-box;
   border: 1px solid transparent;
   border-radius: 10px;
   padding: 22px 24px 18px;
@@ -317,7 +315,7 @@
 
 .factory-simulator-modal-icon {
   font-size: 1.8rem;
-  color: #d4a017;
+  color: var(--app-accent, #a8c7e7);
   line-height: 1;
   margin-bottom: 8px;
 }
@@ -418,8 +416,8 @@
   display: inline-block;
   width: 14px;
   height: 14px;
-  border: 2px solid rgba(212, 160, 23, 0.3);
-  border-top-color: #d4a017;
+  border: 2px solid rgba(168, 199, 231, 0.3);
+  border-top-color: var(--app-accent, #a8c7e7);
   border-radius: 50%;
   flex-shrink: 0;
   animation: fss-optimize-spin 0.8s linear infinite;

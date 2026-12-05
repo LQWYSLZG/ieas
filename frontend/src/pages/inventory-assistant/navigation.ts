@@ -1,10 +1,20 @@
-export const workspaceViews=[
- {id:'data',name:'Data Management',group:'WORKSPACE',description:'Import inventory data and review its quality.'},
- {id:'overview',name:'Overview',group:'WORKSPACE',description:'Your shared inventory workspace, at a glance.'},
- {id:'inventory-demand',name:'Inventory & Demand',group:'INVENTORY',description:'Prioritise SKUs with ABC–XYZ classification and demand patterns.'},
- {id:'forecast',name:'Demand Forecasting',group:'INVENTORY',description:'Validate forecasting models against historical demand.'},
- {id:'replenishment',name:'Replenishment Planning',group:'INVENTORY',description:'Plan stock coverage, supplier orders and budget allocation.'},
- {id:'portfolio',name:'Safety-Stock Portfolio',group:'INVENTORY',description:'Explore buffer allocation against an approximate fill target.'},
- {id:'customers',name:'Customer Segmentation',group:'CUSTOMERS',description:'Understand account value, purchasing patterns and retention priorities.'},
- {id:'customer-patterns',name:'Customer Patterns',group:'CUSTOMERS',description:'Explore statistical customer groups and their reliability.'},
+type Mode = { id: string; name: string };
+type Tool = Mode & { group: string; description: string; modes?: Mode[] };
+
+export const workspaceViews: Tool[] = [
+  { id: "data", name: "Data Management", group: "INPUT", description: "Upload demand and stock files and check for data issues." },
+  {
+    id: "inventory-demand", name: "Demand Analysis", group: "TOOLBOX",
+    description: "Rank items by demand and forecast their sales.",
+    modes: [{ id: "inventory-demand", name: "ABC/XYZ Classification" }, { id: "forecast", name: "Demand Forecasting" }],
+  },
+  { id: "overview", name: "Stock Shortages", group: "TOOLBOX", description: "Find stock shortages and decide what to buy or make." },
+  {
+    id: "replenishment", name: "Replenishment", group: "TOOLBOX",
+    description: "Review planned orders, stockout timing and safety-stock policy.",
+  },
+  {
+    id: "customers", name: "Customer Analysis", group: "TOOLBOX",
+    description: "Identify key buyers and accounts past their usual order interval.",
+  },
 ];

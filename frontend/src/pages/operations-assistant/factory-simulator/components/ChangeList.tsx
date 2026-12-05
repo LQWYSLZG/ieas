@@ -52,7 +52,7 @@ const KIND_META: Record<ChangeKind, { label: string; color: string; bg: string; 
   },
   operator_delta: {
     label: "Operator changes",
-    color: "#d4a017",
+    color: "var(--app-accent, #a8c7e7)",
     bg: "rgba(212,160,23,0.14)",
     text: "#e8c35a",
   },

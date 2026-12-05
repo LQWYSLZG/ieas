@@ -24,7 +24,7 @@ export interface RecommendationsExpandedViewProps {
 }
 
 const headingStyle: React.CSSProperties = {
-  color: "#d4a017",
+  color: "var(--app-accent, #a8c7e7)",
   fontSize: "1rem",
   fontWeight: 700,
   letterSpacing: "0.3px",

@@ -1,0 +1,56 @@
+.pp-material-view {
+  --pp-eligible: #b6d8bd;
+  --pp-reserved: #c1a8d9;
+  --pp-unusable: #e3ac85;
+  min-width: 0;
+}
+.pp-material-view .pp-material-toolbar, .pp-component-head, .pp-stock-head, .pp-recipe-root {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.pp-material-view .pp-material-toolbar { justify-content: start; }
+.pp-material-toolbar label, .pp-component-head label { min-width: 0; display: grid; gap: .4rem; }
+.pp-material-toolbar select { min-width: min(13rem,100%); }
+.pp-material-view .pp-recipe-root {
+  margin: 1.35rem 0;
+  padding: 1.1rem 1.25rem;
+  border: 1px solid var(--workspace-active-border);
+  border-radius: .75rem;
+  background: linear-gradient(100deg, var(--workspace-active), var(--workspace-surface));
+  align-items: center;
+}
+.pp-recipe-root dl, .pp-stock-legend { display: flex; gap: 1.5rem; flex-wrap: wrap; margin: 0; }
+.pp-recipe-root dd, .pp-stock-legend dd { margin: .24rem 0 0; font-weight: 650; font-size: 1.1rem; }
+.pp-recipe-root dt, .pp-recipe-root span, .pp-stock-legend dt, .pp-source-line, .pp-lot-cards small { font-size: .9rem; color: var(--workspace-muted); }
+.pp-material-view h2, .pp-material-view h3 { margin: 0; }
+.pp-material-view .pp-recipe-branches {
+  padding: 0 0 0 1rem;
+  border-inline-start: 2px solid var(--workspace-control-border);
+  margin: .85rem 0 .5rem 1rem;
+  display: grid;
+  gap: .5rem;
+  list-style: none;
+}
+.pp-recipe-branches li {
+  position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .45rem 1rem;
+  padding: .65rem 1rem; background: var(--workspace-inset); border-radius: .45rem; border: 1px solid var(--workspace-edge);
+}
+.pp-recipe-branches li::before { content: ""; position: absolute; width: 1rem; height: 2px; background: var(--workspace-control-border); left: calc(-1rem - 1px); }
+.pp-recipe-branches li strong { flex: 1 1 14rem; }
+.pp-recipe-branches li small { color: var(--workspace-muted); }
+.pp-material-view { overflow-wrap: anywhere; }
+.pp-material-view .pp-stock-head { margin: 1.35rem 0 .7rem; }
+.pp-stock-bar { display: flex; height: 1rem; border-radius: .5rem; overflow: hidden; background: var(--workspace-inset); }
+.pp-material-view .pp-stock-legend { margin: .85rem 0 1rem; }
+.pp-stock-legend dt { display: flex; align-items: center; gap: .4rem; }
+.pp-stock-legend i { width: .65rem; height: .65rem; border-radius: .15rem; }
+.pp-material-view .pp-expiry-note { padding: .6rem .8rem; background: var(--workspace-control); border-radius: .4rem; }
+.pp-material-view .pp-lot-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%,13rem), 1fr)); gap: .65rem; list-style: none; padding: 0; }
+.pp-lot-cards li { padding: .85rem; background: var(--workspace-inset); border: 1px solid var(--workspace-edge); border-radius: .6rem; display: grid; gap: .4rem; align-content:start; }
+.pp-material-view .pp-available { color: var(--pp-eligible); }
+.pp-material-view .pp-restricted { color: var(--pp-unusable); }
+.pp-material-view summary { cursor: pointer; font-weight: 650; }
+.pp-material-view details[open] > summary { margin-bottom: .9rem; }

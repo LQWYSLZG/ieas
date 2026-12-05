@@ -113,3 +113,10 @@ it("routes separate sheets of one XLSX and records skipped reference sheets", as
   expect(data.stock.map(row => row.qty)).toEqual([9]);
   expect(data.audit.issues).toContainEqual(expect.objectContaining({sheet:"Reference",reason:"Unrecognized sheet — not imported"}));
 });
+
+it("retains accepted row provenance while ignoring blank spreadsheet rows", async () => {
+  const csv = "Item,Quantity,Current Stock\nBolt,5,10\n,,\nNut,2,8";
+  const data = await parseFiles([{name:"mixed.csv", size:csv.length, arrayBuffer:async()=>new TextEncoder().encode(csv).buffer}]);
+  expect(data.sales[1].source).toMatchObject({file:"mixed.csv",fileIndex:0,row:4});
+  expect(data.stock[0].source).toMatchObject({file:"mixed.csv",fileIndex:0,row:2});
+});

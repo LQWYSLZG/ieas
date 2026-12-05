@@ -1,0 +1,42 @@
+.iw-work,.iw-main,.iw-panel,.iw-dialog-body,.iw-rail {display:grid;gap:14px;min-width:0;align-content:start}
+.iw-work {container-type:inline-size}
+.iw-desk {display:grid;grid-template-columns:minmax(205px,.31fr) minmax(0,1fr);align-items:start;gap:14px}
+.iw-panel,.iw-rail,.iw-measures,.iw-dialog {background:#1a241e;border:1px solid #405046;border-radius:12px;color:#ecf2ea}
+.iw-panel,.iw-rail,.iw-dialog-body {padding:clamp(14px,1.5vw,22px)}
+.iw-rail {background:linear-gradient(145deg,#25362b,#19221c 80%)}
+.iw-work :is(h2,h3,p,dl),.iw-dialog :is(h2,h3,p,dl) {margin:0}
+.iw-work h2,.iw-dialog h2 {font-family:inherit;font-weight:600;font-size:1.15rem;line-height:1.35;letter-spacing:normal}
+.iw-toolbar,.iw-dialog-head {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.iw-toolbar h2 {margin-right:auto}
+.iw-work :is(button.iw-secondary,button.iw-run),.iw-dialog-head button {font:inherit;border:1px solid #53695a;border-radius:6px;background:#27392d;color:#e9f4ea;padding:.48rem .75rem;cursor:pointer}
+.iw-work button.iw-run {background:#b5dbbf;color:#16251b;font-weight:650;padding:.65rem}
+.iw-work button:disabled {opacity:.48;cursor:default}
+.iw-measures,.iw-record {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr));margin:0;overflow:hidden}
+.iw-measures>div {padding:14px 18px;background:#212f26;border-inline-end:1px solid #394a3d}
+.iw-measures dt,.iw-record dt,.iw-meta {font-size:.87rem;color:#bacbbf}
+.iw-measures dd {font-size:1.6rem;font-weight:650;margin:5px 0 0;color:#e9f5eb;font-variant-numeric:tabular-nums}
+.iw-record {gap:14px}.iw-record dd {margin:3px 0;overflow-wrap:anywhere}
+.iw-dialog {width:min(780px,94vw);max-height:86dvh;padding:0;overflow:auto;overscroll-behavior:contain}
+.iw-dialog::backdrop {background:#080f0bd4}
+.iw-dialog-head {position:sticky;top:0;z-index:1;flex-wrap:nowrap;justify-content:space-between;background:#243228;padding:14px 20px;border-bottom:1px solid #425546}
+.iw-dialog-head h2 {overflow-wrap:anywhere;min-width:0}
+.iw-work .sc-panel,.iw-work .sc-quality-table,.iw-dialog .sc-quality-table {min-width:0}
+.iw-work .sc-panel {margin:0;border-radius:12px}
+.iw-work .sc-quality-table,.iw-dialog .sc-quality-table {padding:0;margin:0}
+.iw-work .sc-bar,.iw-dialog .sc-bar {align-items:center}
+.iw-work .sc-field,.iw-rail label:not(.sc-check),.iw-toolbar label,.iw-dialog-body>label {display:grid;gap:5px;min-width:0}
+.iw-work .sc-field input,.iw-rail select {width:100%;min-width:0;box-sizing:border-box}
+.iw-work .sc-check {display:flex;align-items:flex-start;gap:.5rem;font-size:.88rem}
+.iw-work .sc-check input {flex:none}
+.iw-segments {display:grid;gap:6px}
+.iw-segments button {display:grid;grid-template-columns:minmax(7rem,1fr) minmax(30px,2fr) 4rem;gap:12px;align-items:center;text-align:left;background:transparent;border:1px solid transparent;border-radius:6px;color:inherit;padding:.35rem .5rem;font:inherit;cursor:pointer}
+.iw-segments button[aria-pressed=true],.iw-segments button:hover {background:#26362b;border-color:#526b59}
+.iw-segments i {background:#34463b;height:8px;border-radius:5px;overflow:hidden}
+.iw-segments b {display:block;height:100%;border-radius:5px}
+.iw-segments small {text-align:right;font-variant-numeric:tabular-nums}
+@container(max-width:760px){.iw-desk{grid-template-columns:minmax(0,1fr)}.iw-rail{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}.iw-rail h2,.iw-rail .sc-check,.iw-rail p{grid-column:1/-1}}
+
+.iw-quality {margin-block:1rem}.iw-dialog .iw-record {display:grid}.iw-dialog-body button:not(.term-help),.iw-dialog-body select,.iw-dialog-body input,.iw-work .iw-toolbar select,.iw-toolbar input,.iw-rail input:not([type=checkbox]) {color:inherit;background-color:#19251d;border:1px solid #546b59;border-radius:6px;padding:.45rem .65rem;font:inherit;color-scheme:dark}
+.iw-pattern {background:#202e24;border:1px solid #435749;border-radius:9px;padding:14px;display:grid;gap:8px}
+.iw-pattern>div {display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.iw-pattern span {color:#bbcac0}.iw-pattern button {justify-self:start}

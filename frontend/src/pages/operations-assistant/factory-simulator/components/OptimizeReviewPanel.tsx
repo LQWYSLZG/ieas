@@ -73,7 +73,7 @@ const reviewSubsectionStyle: React.CSSProperties = {
 const reviewSubheadingStyle: React.CSSProperties = {
   fontSize: "0.9rem",
   fontWeight: 700,
-  color: "#d4a017",
+  color: "var(--app-accent, #a8c7e7)",
   margin: "0 0 8px 0",
 };
 
@@ -108,7 +108,7 @@ function GapBanner({ gapPct }: { gapPct: number }) {
         marginBottom: "12px",
         borderRadius: "6px",
         background: "rgba(212,160,23,0.14)",
-        borderLeft: "3px solid #d4a017",
+        borderLeft: "3px solid var(--app-accent, #a8c7e7)",
         fontSize: "0.78rem",
         color: "#e8c35a",
         lineHeight: 1.4,
@@ -138,7 +138,7 @@ function OptimalBanner() {
         lineHeight: 1.4,
       }}
     >
-      Solved to the best possible configuration. Optimality gap: 0.00%.
+      Optimal for the serial machine-allocation model. Optimality gap: 0.00%.
     </div>
   );
 }
@@ -220,19 +220,21 @@ function ReviewBody({
       ? buildScenario("after", proposedLayout, afterMetrics)
       : null;
 
+  if (!proposedLayout || !beforeMetrics || !afterMetrics) {
+    return <ValidationFailedMessage response={{...response, message:"The proposal or its screening metrics are incomplete."}} currentLayout={currentLayout} onApply={onApply} onDiscard={onDiscard} />;
+  }
   const hasChanges = response.change_list.length > 0;
 
   return (
     <div className="optimize-review-panel">
-      <h3 style={{ margin: "0 0 4px 0", fontSize: "1.05rem", fontWeight: 700, color: "#d4a017" }}>
+      <h3 style={{ margin: "0 0 4px 0", fontSize: "1.05rem", fontWeight: 700, color: "var(--app-accent, #a8c7e7)" }}>
         Proposed configuration
       </h3>
       <p style={{ margin: "0 0 12px 0", fontSize: "0.82rem", color: "#8ba3c0", lineHeight: 1.45 }}>
-        Review the proposed changes and the before and after comparison below. Nothing is applied to
-        your canvas until you choose Apply.
+        MILP planned machines: {currentLayout.stations.reduce((n,s)=>n+s.num_machines,0)} to {proposedLayout?.stations.reduce((n,s)=>n+s.num_machines,0)}. Throughput is a simulation estimate (one run per layout).
       </p>
 
-      {isTimeout && gapPct !== null ? <GapBanner gapPct={gapPct} /> : null}
+      {isTimeout && (gapPct !== null ? <GapBanner gapPct={gapPct} /> : <p>Feasible plan at the time limit. Optimality gap unavailable.</p>)}
       {response.status === "optimal" ? <OptimalBanner /> : null}
 
       <div style={reviewSubsectionStyle}>
@@ -384,11 +386,11 @@ function InfeasibleMessage({ response, onDiscard }: OptimizeReviewPanelProps) {
       background="rgba(217,83,79,0.14)"
       color="#f0a6a3"
     >
-      <p style={{ margin: "0 0 6px 0" }}>
+      {response.binding_category && <p style={{ margin: "0 0 6px 0" }}>
         The constraints cannot be satisfied, so no configuration can be proposed. The most likely
         binding constraint is: <strong>{label}</strong>.
-      </p>
-      <p style={{ margin: "0 0 6px 0" }}>{explanation}</p>
+      </p>}
+      {response.binding_category && <p style={{ margin: "0 0 6px 0" }}>{explanation}</p>}
       {backendMessage.length > 0 ? (
         <p style={{ margin: "6px 0 0 0", color: "#d7c3c2" }}>{backendMessage}</p>
       ) : null}
@@ -412,7 +414,7 @@ function NoFeasibleTimeoutMessage({ response, onDiscard }: OptimizeReviewPanelPr
   return (
     <StatusMessage
       heading="No result within the time limit"
-      accent="#d4a017"
+      accent="var(--app-accent, #a8c7e7)"
       background="rgba(212,160,23,0.14)"
       color="#e8c35a"
     >
@@ -465,7 +467,7 @@ function NoImprovementMessage({ response, onDiscard }: OptimizeReviewPanelProps)
   return (
     <StatusMessage
       heading="No improvement found"
-      accent="#d4a017"
+      accent="var(--app-accent, #a8c7e7)"
       background="rgba(212,160,23,0.14)"
       color="#e8c35a"
     >

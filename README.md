@@ -40,7 +40,7 @@ suite/
 
 | Tool       | Version   |
 |------------|-----------|
-| Node.js    | 20+       |
+| Node.js    | 24 LTS    |
 | npm        | 10+       |
 | Python     | 3.11+     |
 | pip        | 23+       |

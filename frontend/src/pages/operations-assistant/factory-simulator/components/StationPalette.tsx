@@ -93,7 +93,7 @@ export function StationPalette() {
               className="element-palette__btn"
               onClick={() => handleAdd(template)}
               aria-label={`Add ${template.label}`}
-              style={{ "--frame-accent": template.color } as CSSProperties}
+              style={{ "--frame-accent": "var(--app-line, #415a71)" } as CSSProperties}
             >
               <span className="element-palette__icon" style={{ color: template.color }}>
                 {template.icon}

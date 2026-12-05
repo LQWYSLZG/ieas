@@ -56,7 +56,7 @@ export function LandingPage() {
           })}
         </div>
       </section>
-      <footer className="exhibit-footer">© 2026 FORGEYI · Industrial Engineering Assistant Suite · Data is not stored or shared</footer>
+      <footer className="exhibit-footer">© 2026 FORGEYI · Industrial Engineering Assistant Suite</footer>
     </div>
   );
 }

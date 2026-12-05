@@ -1,0 +1,705 @@
+{
+  "status": "optimal",
+  "proposed_layout": {
+    "schema_version": 3,
+    "sources": [
+      {
+        "id": "feed",
+        "name": "Empty Cans",
+        "element_type": "source",
+        "x": 70.0,
+        "y": 170.0,
+        "arrival_rate": 60.0,
+        "batch_size": 1,
+        "variability": 0.0,
+        "split_mode": "either",
+        "line_id": null
+      }
+    ],
+    "stations": [
+      {
+        "id": "fill",
+        "name": "Filling",
+        "element_type": "station",
+        "x": 225.0,
+        "y": 170.0,
+        "cycle_time": 63.0,
+        "num_machines": 1,
+        "operators_required": 1,
+        "has_machine": true,
+        "reliability": 100.0,
+        "scrap_rate": 0.0,
+        "setup_time": 0.0,
+        "variability": 0.0,
+        "operations": [
+          {
+            "name": "Dose",
+            "cycle_time": 28.0,
+            "min_ct": null,
+            "max_ct": null,
+            "operators_required": 0
+          },
+          {
+            "name": "Fill",
+            "cycle_time": 20.0,
+            "min_ct": null,
+            "max_ct": null,
+            "operators_required": 0
+          }
+        ],
+        "split_mode": "either",
+        "line_ids": [],
+        "shared_schedule": "fcfs"
+      },
+      {
+        "id": "pack",
+        "name": "Packaging",
+        "element_type": "station",
+        "x": 505.0,
+        "y": 170.0,
+        "cycle_time": 25.0,
+        "num_machines": 1,
+        "operators_required": 1,
+        "has_machine": true,
+        "reliability": 100.0,
+        "scrap_rate": 0.0,
+        "setup_time": 0.0,
+        "variability": 0.0,
+        "operations": [
+          {
+            "name": "Seal",
+            "cycle_time": 15.0,
+            "min_ct": null,
+            "max_ct": null,
+            "operators_required": 0
+          },
+          {
+            "name": "Pack",
+            "cycle_time": 25.0,
+            "min_ct": null,
+            "max_ct": null,
+            "operators_required": 0
+          }
+        ],
+        "split_mode": "either",
+        "line_ids": [],
+        "shared_schedule": "fcfs"
+      }
+    ],
+    "buffers": [
+      {
+        "id": "wip",
+        "name": "Filled Cans",
+        "element_type": "buffer",
+        "x": 365.0,
+        "y": 170.0,
+        "capacity": 20,
+        "line_id": null
+      }
+    ],
+    "sinks": [
+      {
+        "id": "exit",
+        "name": "Finished Cases",
+        "element_type": "sink",
+        "x": 650.0,
+        "y": 170.0,
+        "line_id": null
+      }
+    ],
+    "operator_pools": [
+      {
+        "id": "crew",
+        "name": "Line Crew",
+        "element_type": "operator_pool",
+        "x": 365.0,
+        "y": 310.0,
+        "count": 4,
+        "walking_speed": 1.4
+      }
+    ],
+    "connections": [
+      {
+        "id": "c1",
+        "source_id": "feed",
+        "target_id": "fill",
+        "transport_time": 0.0,
+        "transport_mode": "none",
+        "distance": 0.0
+      },
+      {
+        "id": "c2",
+        "source_id": "fill",
+        "target_id": "wip",
+        "transport_time": 0.0,
+        "transport_mode": "none",
+        "distance": 0.0
+      },
+      {
+        "id": "c3",
+        "source_id": "wip",
+        "target_id": "pack",
+        "transport_time": 0.0,
+        "transport_mode": "none",
+        "distance": 0.0
+      },
+      {
+        "id": "c4",
+        "source_id": "pack",
+        "target_id": "exit",
+        "transport_time": 0.0,
+        "transport_mode": "none",
+        "distance": 0.0
+      }
+    ],
+    "lines": [],
+    "floor_plan": null
+  },
+  "before_metrics": {
+    "throughput": 60.0,
+    "avg_lead_time": 88.0,
+    "wip_total": 2.8,
+    "value_added_ratio": 100.0,
+    "total_operators": 4,
+    "labor_utilization": 0.0,
+    "stations": [
+      {
+        "station_id": "fill",
+        "station_name": "Filling",
+        "utilization": 52.3,
+        "avg_queue_length": 0.0,
+        "max_queue_length": 0.0,
+        "avg_occupancy": 2.3,
+        "throughput": 58.0,
+        "avg_cycle_time": 63.8,
+        "effective_cycle_time": 63.0,
+        "blocked_pct": 0.0,
+        "starved_pct": 46.6,
+        "down_pct": 0.0,
+        "idle_pct": 1.1,
+        "oee": 98.7,
+        "scrap_pct": 0.0,
+        "setup_impact": 0.0,
+        "is_bottleneck": false,
+        "overstaffed": false,
+        "operations": [
+          {
+            "name": "Dose",
+            "avg_cycle_time": 28.0,
+            "operators_required": 0,
+            "is_slowest": true
+          },
+          {
+            "name": "Fill",
+            "avg_cycle_time": 20.0,
+            "operators_required": 0,
+            "is_slowest": false
+          },
+          {
+            "name": "Seal",
+            "avg_cycle_time": 15.0,
+            "operators_required": 0,
+            "is_slowest": false
+          }
+        ],
+        "is_shared": false,
+        "line_ids": [],
+        "line_shares": []
+      },
+      {
+        "station_id": "pack",
+        "station_name": "Packaging",
+        "utilization": 41.7,
+        "avg_queue_length": 0.0,
+        "max_queue_length": 0.0,
+        "avg_occupancy": 0.5,
+        "throughput": 58.0,
+        "avg_cycle_time": 25.0,
+        "effective_cycle_time": 25.0,
+        "blocked_pct": 0.0,
+        "starved_pct": 57.3,
+        "down_pct": 0.0,
+        "idle_pct": 1.1,
+        "oee": 100.0,
+        "scrap_pct": 0.0,
+        "setup_impact": 0.0,
+        "is_bottleneck": false,
+        "overstaffed": false,
+        "operations": [
+          {
+            "name": "Pack",
+            "avg_cycle_time": 25.0,
+            "operators_required": 0,
+            "is_slowest": true
+          }
+        ],
+        "is_shared": false,
+        "line_ids": [],
+        "line_shares": []
+      }
+    ],
+    "buffers": [
+      {
+        "buffer_id": "wip",
+        "buffer_name": "Filled Cans",
+        "avg_level": 0.0,
+        "max_level": 0.0,
+        "capacity": 20,
+        "overflow_count": 0
+      }
+    ],
+    "operators": [
+      {
+        "pool_id": "line",
+        "pool_name": "Line Operators (4 supplied)",
+        "utilization": 0.0,
+        "avg_wait_time": 0.0,
+        "supplied": 4,
+        "required": 0,
+        "overstaffed": true
+      }
+    ],
+    "transport": {
+      "total_transport_time": 0.0,
+      "total_value_added_time": 4400.0,
+      "transport_waste_pct": 0.0,
+      "total_distance": 0.0
+    },
+    "line_balance": {
+      "balance_efficiency": 69.8,
+      "takt_time": 60.0,
+      "fastest_station_cycle": 25.0,
+      "slowest_station_cycle": 63.0,
+      "cycle_time_spread": 38.0
+    },
+    "recommendations": [],
+    "lines": [
+      {
+        "line_id": "Line 1",
+        "line_name": "Line 1",
+        "is_single_line": true,
+        "throughput": 60.0,
+        "avg_lead_time": 88.0,
+        "wip_total": 2.8,
+        "value_added_ratio": 100.0,
+        "total_operators": 4,
+        "labor_utilization": 0.0,
+        "operators_needed": 0.0,
+        "operators_supplied": 4.0,
+        "stations": [
+          {
+            "station_id": "fill",
+            "station_name": "Filling",
+            "utilization": 52.3,
+            "avg_queue_length": 0.0,
+            "max_queue_length": 0.0,
+            "avg_occupancy": 2.3,
+            "throughput": 58.0,
+            "avg_cycle_time": 63.8,
+            "effective_cycle_time": 63.0,
+            "blocked_pct": 0.0,
+            "starved_pct": 46.6,
+            "down_pct": 0.0,
+            "idle_pct": 1.1,
+            "oee": 98.7,
+            "scrap_pct": 0.0,
+            "setup_impact": 0.0,
+            "is_bottleneck": false,
+            "overstaffed": false,
+            "operations": [
+              {
+                "name": "Dose",
+                "avg_cycle_time": 28.0,
+                "operators_required": 0,
+                "is_slowest": true
+              },
+              {
+                "name": "Fill",
+                "avg_cycle_time": 20.0,
+                "operators_required": 0,
+                "is_slowest": false
+              },
+              {
+                "name": "Seal",
+                "avg_cycle_time": 15.0,
+                "operators_required": 0,
+                "is_slowest": false
+              }
+            ],
+            "is_shared": false,
+            "line_ids": [
+              "Line 1"
+            ],
+            "line_shares": [
+              {
+                "line_id": "Line 1",
+                "line_name": "Line 1",
+                "busy_pct": 52.3,
+                "blocked_pct": 0.0,
+                "starved_pct": 46.6,
+                "down_pct": 0.0,
+                "idle_pct": 1.1,
+                "throughput": 58.0
+              }
+            ]
+          },
+          {
+            "station_id": "pack",
+            "station_name": "Packaging",
+            "utilization": 41.7,
+            "avg_queue_length": 0.0,
+            "max_queue_length": 0.0,
+            "avg_occupancy": 0.5,
+            "throughput": 58.0,
+            "avg_cycle_time": 25.0,
+            "effective_cycle_time": 25.0,
+            "blocked_pct": 0.0,
+            "starved_pct": 57.3,
+            "down_pct": 0.0,
+            "idle_pct": 1.1,
+            "oee": 100.0,
+            "scrap_pct": 0.0,
+            "setup_impact": 0.0,
+            "is_bottleneck": false,
+            "overstaffed": false,
+            "operations": [
+              {
+                "name": "Pack",
+                "avg_cycle_time": 25.0,
+                "operators_required": 0,
+                "is_slowest": true
+              }
+            ],
+            "is_shared": false,
+            "line_ids": [
+              "Line 1"
+            ],
+            "line_shares": [
+              {
+                "line_id": "Line 1",
+                "line_name": "Line 1",
+                "busy_pct": 41.7,
+                "blocked_pct": 0.0,
+                "starved_pct": 57.3,
+                "down_pct": 0.0,
+                "idle_pct": 1.0,
+                "throughput": 58.0
+              }
+            ]
+          }
+        ],
+        "buffers": [
+          {
+            "buffer_id": "wip",
+            "buffer_name": "Filled Cans",
+            "avg_level": 0.0,
+            "max_level": 0.0,
+            "capacity": 20,
+            "overflow_count": 0
+          }
+        ],
+        "line_balance": {
+          "balance_efficiency": 69.8,
+          "takt_time": 60.0,
+          "fastest_station_cycle": 25.0,
+          "slowest_station_cycle": 63.0,
+          "cycle_time_spread": 38.0
+        },
+        "recommendations": [],
+        "target_throughput": 60.0,
+        "takt_time": 60.0,
+        "throughput_gap_pct": 0.0,
+        "shared_station_ids": []
+      }
+    ],
+    "simulation_duration": 3600.0,
+    "target_throughput": 60.0,
+    "throughput_gap_pct": 0.0
+  },
+  "after_metrics": {
+    "throughput": 60.0,
+    "avg_lead_time": 88.0,
+    "wip_total": 2.0,
+    "value_added_ratio": 100.0,
+    "total_operators": 4,
+    "labor_utilization": 0.0,
+    "stations": [
+      {
+        "station_id": "fill",
+        "station_name": "Filling",
+        "utilization": 80.0,
+        "avg_queue_length": 0.0,
+        "max_queue_length": 0.0,
+        "avg_occupancy": 1.2,
+        "throughput": 59.0,
+        "avg_cycle_time": 48.0,
+        "effective_cycle_time": 48.0,
+        "blocked_pct": 0.0,
+        "starved_pct": 19.6,
+        "down_pct": 0.0,
+        "idle_pct": 0.4,
+        "oee": 100.0,
+        "scrap_pct": 0.0,
+        "setup_impact": 0.0,
+        "is_bottleneck": true,
+        "overstaffed": false,
+        "operations": [
+          {
+            "name": "Dose",
+            "avg_cycle_time": 28.0,
+            "operators_required": 0,
+            "is_slowest": true
+          },
+          {
+            "name": "Fill",
+            "avg_cycle_time": 20.0,
+            "operators_required": 0,
+            "is_slowest": false
+          }
+        ],
+        "is_shared": false,
+        "line_ids": [],
+        "line_shares": []
+      },
+      {
+        "station_id": "pack",
+        "station_name": "Packaging",
+        "utilization": 66.3,
+        "avg_queue_length": 0.0,
+        "max_queue_length": 0.0,
+        "avg_occupancy": 0.8,
+        "throughput": 58.0,
+        "avg_cycle_time": 40.0,
+        "effective_cycle_time": 40.0,
+        "blocked_pct": 0.0,
+        "starved_pct": 33.3,
+        "down_pct": 0.0,
+        "idle_pct": 0.4,
+        "oee": 100.0,
+        "scrap_pct": 0.0,
+        "setup_impact": 0.0,
+        "is_bottleneck": false,
+        "overstaffed": false,
+        "operations": [
+          {
+            "name": "Seal",
+            "avg_cycle_time": 15.0,
+            "operators_required": 0,
+            "is_slowest": false
+          },
+          {
+            "name": "Pack",
+            "avg_cycle_time": 25.0,
+            "operators_required": 0,
+            "is_slowest": true
+          }
+        ],
+        "is_shared": false,
+        "line_ids": [],
+        "line_shares": []
+      }
+    ],
+    "buffers": [
+      {
+        "buffer_id": "wip",
+        "buffer_name": "Filled Cans",
+        "avg_level": 0.0,
+        "max_level": 0.0,
+        "capacity": 20,
+        "overflow_count": 0
+      }
+    ],
+    "operators": [
+      {
+        "pool_id": "line",
+        "pool_name": "Line Operators (4 supplied)",
+        "utilization": 0.0,
+        "avg_wait_time": 0.0,
+        "supplied": 4,
+        "required": 0,
+        "overstaffed": true
+      }
+    ],
+    "transport": {
+      "total_transport_time": 0.0,
+      "total_value_added_time": 4400.0,
+      "transport_waste_pct": 0.0,
+      "total_distance": 0.0
+    },
+    "line_balance": {
+      "balance_efficiency": 91.7,
+      "takt_time": 60.0,
+      "fastest_station_cycle": 40.0,
+      "slowest_station_cycle": 48.0,
+      "cycle_time_spread": 8.0
+    },
+    "recommendations": [],
+    "lines": [
+      {
+        "line_id": "Line 1",
+        "line_name": "Line 1",
+        "is_single_line": true,
+        "throughput": 60.0,
+        "avg_lead_time": 88.0,
+        "wip_total": 2.0,
+        "value_added_ratio": 100.0,
+        "total_operators": 4,
+        "labor_utilization": 0.0,
+        "operators_needed": 0.0,
+        "operators_supplied": 4.0,
+        "stations": [
+          {
+            "station_id": "fill",
+            "station_name": "Filling",
+            "utilization": 80.0,
+            "avg_queue_length": 0.0,
+            "max_queue_length": 0.0,
+            "avg_occupancy": 1.2,
+            "throughput": 59.0,
+            "avg_cycle_time": 48.0,
+            "effective_cycle_time": 48.0,
+            "blocked_pct": 0.0,
+            "starved_pct": 19.6,
+            "down_pct": 0.0,
+            "idle_pct": 0.4,
+            "oee": 100.0,
+            "scrap_pct": 0.0,
+            "setup_impact": 0.0,
+            "is_bottleneck": true,
+            "overstaffed": false,
+            "operations": [
+              {
+                "name": "Dose",
+                "avg_cycle_time": 28.0,
+                "operators_required": 0,
+                "is_slowest": true
+              },
+              {
+                "name": "Fill",
+                "avg_cycle_time": 20.0,
+                "operators_required": 0,
+                "is_slowest": false
+              }
+            ],
+            "is_shared": false,
+            "line_ids": [
+              "Line 1"
+            ],
+            "line_shares": [
+              {
+                "line_id": "Line 1",
+                "line_name": "Line 1",
+                "busy_pct": 80.0,
+                "blocked_pct": 0.0,
+                "starved_pct": 19.6,
+                "down_pct": 0.0,
+                "idle_pct": 0.4,
+                "throughput": 59.0
+              }
+            ]
+          },
+          {
+            "station_id": "pack",
+            "station_name": "Packaging",
+            "utilization": 66.3,
+            "avg_queue_length": 0.0,
+            "max_queue_length": 0.0,
+            "avg_occupancy": 0.8,
+            "throughput": 58.0,
+            "avg_cycle_time": 40.0,
+            "effective_cycle_time": 40.0,
+            "blocked_pct": 0.0,
+            "starved_pct": 33.3,
+            "down_pct": 0.0,
+            "idle_pct": 0.4,
+            "oee": 100.0,
+            "scrap_pct": 0.0,
+            "setup_impact": 0.0,
+            "is_bottleneck": false,
+            "overstaffed": false,
+            "operations": [
+              {
+                "name": "Seal",
+                "avg_cycle_time": 15.0,
+                "operators_required": 0,
+                "is_slowest": false
+              },
+              {
+                "name": "Pack",
+                "avg_cycle_time": 25.0,
+                "operators_required": 0,
+                "is_slowest": true
+              }
+            ],
+            "is_shared": false,
+            "line_ids": [
+              "Line 1"
+            ],
+            "line_shares": [
+              {
+                "line_id": "Line 1",
+                "line_name": "Line 1",
+                "busy_pct": 66.3,
+                "blocked_pct": 0.0,
+                "starved_pct": 33.3,
+                "down_pct": 0.0,
+                "idle_pct": 0.4,
+                "throughput": 58.0
+              }
+            ]
+          }
+        ],
+        "buffers": [
+          {
+            "buffer_id": "wip",
+            "buffer_name": "Filled Cans",
+            "avg_level": 0.0,
+            "max_level": 0.0,
+            "capacity": 20,
+            "overflow_count": 0
+          }
+        ],
+        "line_balance": {
+          "balance_efficiency": 91.7,
+          "takt_time": 60.0,
+          "fastest_station_cycle": 40.0,
+          "slowest_station_cycle": 48.0,
+          "cycle_time_spread": 8.0
+        },
+        "recommendations": [],
+        "target_throughput": 60.0,
+        "takt_time": 60.0,
+        "throughput_gap_pct": 0.0,
+        "shared_station_ids": []
+      }
+    ],
+    "simulation_duration": 3600.0,
+    "target_throughput": 60.0,
+    "throughput_gap_pct": 0.0
+  },
+  "change_list": [
+    {
+      "kind": "operation_move",
+      "station_id": "pack",
+      "station_name": "Packaging",
+      "operation_name": "Seal",
+      "from_station_id": "fill",
+      "from_station_name": "Filling",
+      "delta": null,
+      "description": "Move operation 'Seal' from Filling to Packaging"
+    },
+    {
+      "kind": "machine_delta",
+      "station_id": "fill",
+      "station_name": "Filling",
+      "operation_name": null,
+      "from_station_id": null,
+      "from_station_name": null,
+      "delta": -1,
+      "description": "Change machines at Filling by -1 (from 2 to 1)"
+    }
+  ],
+  "optimality_gap_pct": 0.0,
+  "binding_category": null,
+  "message": "Machine allocation under the serial-line model. Facility staffing is fixed."
+}

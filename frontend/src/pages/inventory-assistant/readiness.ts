@@ -25,7 +25,7 @@ export function readiness(data:Data,reviewDay=Math.floor(Date.now()/86400000)){
  const demand=new Map(data.sales.map(r=>[JSON.stringify([r.item,r.location]),r]));
  const coverage:Row[]=[];
  for(const [k,r] of demand){const records=groups.get(k)??[];
- const conflict=new Set(records.map(s=>JSON.stringify([s.qty,s.onOrder??0,s.backorders??0,s.dueDays??null]))).size>1;
+ const conflict=new Set(records.map(s=>JSON.stringify([s.qty,s.snapshotDate??null,s.onOrder??0,s.backorders??0,s.dueDays??null]))).size>1;
  const undated=records.some(s=>(s.onOrder??0)>0&&s.dueDays==null);
  const status=!records.length?'Missing balance':conflict?'Conflicting balances':undated?'Inbound date missing':'Matched';
  coverage.push({SKU:r.item,Warehouse:r.location||'Unspecified',Status:status,'Stock records':records.length});

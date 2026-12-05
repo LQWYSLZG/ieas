@@ -1,0 +1,39 @@
+.assistant-page.dataset-manager {
+  --app-accent: #ead29a;
+  --app-line: #786340;
+  --app-tint: #2c261c;
+  min-height: 100dvh;
+  background: #171510;
+  color: #eee7d6;
+}
+.dataset-manager .sc-app-nav {
+  background: linear-gradient(170deg, #2c261a, #1c1a14 70%);
+  border-color: #5b5039;
+}
+.dataset-manager .sc-sidebar-identity > .database-avatar { width: 48px; height: 48px; flex: none; }
+.dataset-manager .database-files { list-style: none; margin: 12px 0; padding: 0; }
+.dataset-manager .database-files li { margin: 5px 0; }
+.dataset-manager .database-files button { width: 100%; text-align: left; overflow-wrap: anywhere; }
+.dataset-manager .database-files button[aria-current] { border-color: var(--app-accent); background: #3b3121; }
+.dataset-manager h1 { margin: 0; }
+.dataset-manager h2, .dataset-manager p { overflow-wrap: anywhere; }
+.dataset-manager p { color: #c7beaa; }
+.dataset-actions, .dataset-confirm { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 16px 0; }
+.dataset-manager .dataset-actions a,
+.dataset-manager button,
+.dataset-manager select {
+  border: 1px solid #756343;
+  border-radius: 6px;
+  background: #29261e;
+  color: #eee1c1;
+  font: inherit;
+  padding: 8px 12px;
+  text-decoration: none;
+  cursor: pointer;
+}
+.dataset-manager button:disabled { opacity: .5; cursor: default; }
+.dataset-manager :is(a, button, select, .database-grid):focus-visible { outline: 2px solid #dbc28f; outline-offset: 3px; }
+.database-grid { overflow: auto; border: 1px solid #5b5039; border-radius: 8px; }
+.database-grid table { width: max-content; min-width: 100%; border-collapse: collapse; }
+.database-grid :is(th, td) { min-width: 70px; max-width: 280px; padding: 8px 12px; border: 1px solid #544733; overflow-wrap: anywhere; }
+.database-grid th { background: #302819; color: #ead29a; }

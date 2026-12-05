@@ -1,3 +1,4 @@
+import { useToolSetting } from "../../../../platform/workspace/tool-settings";
 /**
  * PropertiesPanel: Edit properties of the selected element or connection.
  */
@@ -105,7 +106,7 @@ function StationLinesField({ lines, lineIds, onToggle }: StationLinesFieldProps)
       <label style={{ ...labelStyle, display: "flex", alignItems: "center", marginBottom: "6px" }}>
         Lines <HelpIcon text="Assign this workstation to one or more lines. Assigning 2 or more lines marks it a shared station. Leave all unselected to auto-resolve by connectivity." />
         {isShared && (
-          <span style={{ marginLeft: "6px", padding: "1px 6px", borderRadius: "8px", fontSize: "0.62rem", fontWeight: 600, background: "#d4a017", color: "#1a2a3a" }}>Shared</span>
+          <span style={{ marginLeft: "6px", padding: "1px 6px", borderRadius: "8px", fontSize: "0.62rem", fontWeight: 600, background: "var(--app-accent, #a8c7e7)", color: "#1a2a3a" }}>Shared</span>
         )}
       </label>
       {lines.length === 0 ? (
@@ -194,7 +195,7 @@ function LinesEditor({ lines, onRename, onSetTarget }: LinesEditorProps) {
   if (lines.length === 0) return null;
   return (
     <details style={{ marginTop: "8px", borderTop: "1px solid #2d5a8e", paddingTop: "8px" }}>
-      <summary style={{ fontSize: "0.75rem", color: "#d4a017", cursor: "pointer", marginBottom: "6px" }}>Line Settings</summary>
+      <summary style={{ fontSize: "0.75rem", color: "var(--app-accent, #a8c7e7)", cursor: "pointer", marginBottom: "6px" }}>Line Settings</summary>
       {lines.map((l) => (
         <div key={l.id} style={{ ...fieldWrap, padding: "8px", background: "rgba(45, 90, 142, 0.08)", borderRadius: "4px" }}>
           <label style={{ ...labelStyle }}>Line Name</label>
@@ -242,14 +243,7 @@ export function PropertiesPanel({ selectedElementId, autoArrivalRate }: Properti
     ? layout.connections.find((c) => c.id === selectedElementId)
     : undefined;
 
-  // Local form state
-  const [formValues, setFormValues] = useState<Record<string, string>>({});
-
-  // "Saved" confirmation flag, shows briefly after a successful save
-  const [showSaved, setShowSaved] = useState(false);
-
-  // Sync form when selection changes
-  useEffect(() => {
+  const [formValues, setFormValues] = useToolSetting<Record<string, string>>("element-properties", () => {
     if (element) {
       const values: Record<string, string> = {};
       for (const [key, val] of Object.entries(element)) {
@@ -266,19 +260,19 @@ export function PropertiesPanel({ selectedElementId, autoArrivalRate }: Properti
           }
         }
       }
-      setFormValues(values);
+      return values;
     } else if (connection) {
-      setFormValues({
+      return {
         transport_time: String(connection.transport_time),
         distance: String(connection.distance),
         transport_mode: connection.transport_mode,
-      });
+      };
     } else {
-      setFormValues({});
+      return {};
     }
-    // Reset the saved confirmation whenever the selected element changes
-    setShowSaved(false);
-  }, [selectedElementId, element?.id, connection?.id]);
+  }, element ?? connection);
+  const [showSaved, setShowSaved] = useState(false);
+  useEffect(() => { setShowSaved(false); }, [selectedElementId]);
 
   // Auto-dismiss the "Saved" confirmation after a short delay
   useEffect(() => {
@@ -291,7 +285,7 @@ export function PropertiesPanel({ selectedElementId, autoArrivalRate }: Properti
     return (
       <div className="properties-panel">
         <div style={{ padding: "10px 12px", background: "rgba(45, 90, 142, 0.15)", borderRadius: "6px", border: "1px solid rgba(45, 90, 142, 0.3)" }}>
-          <h3 style={{ color: "#d4a017", fontSize: "0.82rem", margin: "0 0 8px 0", fontWeight: 600 }}>Quick Guide</h3>
+          <h3 style={{ color: "var(--app-accent, #a8c7e7)", fontSize: "0.82rem", margin: "0 0 8px 0", fontWeight: 600 }}>Quick Guide</h3>
           <ol style={{ color: "#b0c8e0", fontSize: "0.75rem", margin: 0, padding: "0 0 0 16px", lineHeight: 1.7 }}>
             <li>Adjust Line Settings for target demand</li>
             <li>Upload factory data file(s) to auto-populate the layout for you and skip the manual steps below</li>
@@ -309,7 +303,7 @@ export function PropertiesPanel({ selectedElementId, autoArrivalRate }: Properti
   if (connection && !element) {
     return (
       <div className="properties-panel">
-        <h3 style={{ color: "#d4a017", fontSize: "0.82rem", margin: "0 0 4px 0" }}>Properties</h3>
+        <h3 style={{ color: "var(--app-accent, #a8c7e7)", fontSize: "0.82rem", margin: "0 0 4px 0" }}>Properties</h3>
         <div style={{ display: "inline-block", padding: "2px 8px", borderRadius: "4px", fontSize: "0.72rem", fontWeight: 600, background: "#4dabf7", color: "#fff", marginBottom: "12px" }}>
           Connection
         </div>
@@ -429,7 +423,7 @@ export function PropertiesPanel({ selectedElementId, autoArrivalRate }: Properti
               </span>
             </div>
             <details style={{ marginTop: "6px" }}>
-              <summary style={{ fontSize: "0.75rem", color: "#d4a017", cursor: "pointer", marginBottom: "6px" }}>Advanced</summary>
+              <summary style={{ fontSize: "0.75rem", color: "var(--app-accent, #a8c7e7)", cursor: "pointer", marginBottom: "6px" }}>Advanced</summary>
               <SimpleField label="Arrival Rate Override (units/hr)" fieldKey="arrival_rate" type="number" helpText={`Leave blank to auto-match Target Throughput (${autoArrivalRate ?? "auto"} units/hr). Set a value only to test limited supply.`} min={1} value={fv("arrival_rate")} onChange={handleChange} onSave={handleSave} />
               <SimpleField label="Batch Size" fieldKey="batch_size" type="number" helpText="Number of units that arrive together each time (1 = single piece flow)" min={1} value={fv("batch_size")} onChange={handleChange} onSave={handleSave} />
             </details>
@@ -546,7 +540,7 @@ export function PropertiesPanel({ selectedElementId, autoArrivalRate }: Properti
 
             {/* Advanced fields */}
             <details style={{ marginTop: "8px", borderTop: "1px solid #2d5a8e", paddingTop: "8px" }}>
-              <summary style={{ fontSize: "0.75rem", color: "#d4a017", cursor: "pointer", marginBottom: "6px" }}>Advanced</summary>
+              <summary style={{ fontSize: "0.75rem", color: "var(--app-accent, #a8c7e7)", cursor: "pointer", marginBottom: "6px" }}>Advanced</summary>
 
               <PresetField
                 label="Scrap Rate (%)"
@@ -642,7 +636,7 @@ export function PropertiesPanel({ selectedElementId, autoArrivalRate }: Properti
 
   return (
     <div className="properties-panel">
-      <h3 style={{ color: "#d4a017", fontSize: "0.82rem", margin: "0 0 4px 0" }}>Properties</h3>
+      <h3 style={{ color: "var(--app-accent, #a8c7e7)", fontSize: "0.82rem", margin: "0 0 4px 0" }}>Properties</h3>
       <div style={{
         display: "inline-block",
         padding: "2px 8px",

@@ -1,0 +1,173 @@
+{
+  "schema_version": 3,
+  "sources": [
+    {
+      "id": "feed",
+      "name": "Empty Cans",
+      "element_type": "source",
+      "x": 70,
+      "y": 170,
+      "arrival_rate": 60,
+      "batch_size": 1,
+      "variability": 0
+    }
+  ],
+  "stations": [
+    {
+      "id": "fill",
+      "name": "Filling",
+      "x": 225,
+      "y": 170,
+      "element_type": "station",
+      "operations": [
+        {
+          "name": "Dose",
+          "cycle_time": 28,
+          "operators_required": 0
+        },
+        {
+          "name": "Fill",
+          "cycle_time": 20,
+          "operators_required": 0
+        },
+        {
+          "name": "Seal",
+          "cycle_time": 15,
+          "operators_required": 0
+        }
+      ],
+      "cycle_time": 63,
+      "num_machines": 2,
+      "operators_required": 1,
+      "has_machine": true,
+      "reliability": 100,
+      "variability": 0,
+      "setup_time": 0,
+      "scrap_rate": 0
+    },
+    {
+      "id": "pack",
+      "name": "Packaging",
+      "x": 505,
+      "y": 170,
+      "element_type": "station",
+      "operations": [
+        {
+          "name": "Pack",
+          "cycle_time": 25,
+          "operators_required": 0
+        }
+      ],
+      "cycle_time": 25,
+      "num_machines": 1,
+      "operators_required": 1,
+      "has_machine": true,
+      "reliability": 100,
+      "variability": 0,
+      "setup_time": 0,
+      "scrap_rate": 0
+    },
+    {
+      "id": "alternate",
+      "name": "Alternate Packaging",
+      "x": 505,
+      "y": 270,
+      "element_type": "station",
+      "operations": [
+        {
+          "name": "Pack Alternative",
+          "cycle_time": 25,
+          "operators_required": 0
+        }
+      ],
+      "cycle_time": 25,
+      "num_machines": 1,
+      "operators_required": 1,
+      "has_machine": true,
+      "reliability": 100,
+      "variability": 0,
+      "setup_time": 0,
+      "scrap_rate": 0
+    }
+  ],
+  "buffers": [
+    {
+      "id": "wip",
+      "name": "Filled Cans",
+      "element_type": "buffer",
+      "x": 365,
+      "y": 170,
+      "capacity": 20
+    }
+  ],
+  "sinks": [
+    {
+      "id": "exit",
+      "name": "Finished Cases",
+      "element_type": "sink",
+      "x": 650,
+      "y": 170
+    }
+  ],
+  "operator_pools": [
+    {
+      "id": "crew",
+      "name": "Line Crew",
+      "element_type": "operator_pool",
+      "x": 365,
+      "y": 310,
+      "count": 4,
+      "walking_speed": 1.4
+    }
+  ],
+  "connections": [
+    {
+      "id": "c1",
+      "source_id": "feed",
+      "target_id": "fill",
+      "transport_time": 0,
+      "transport_mode": "none",
+      "distance": 0
+    },
+    {
+      "id": "c2",
+      "source_id": "fill",
+      "target_id": "wip",
+      "transport_time": 0,
+      "transport_mode": "none",
+      "distance": 0
+    },
+    {
+      "id": "c3",
+      "source_id": "wip",
+      "target_id": "pack",
+      "transport_time": 0,
+      "transport_mode": "none",
+      "distance": 0
+    },
+    {
+      "id": "c4",
+      "source_id": "pack",
+      "target_id": "exit",
+      "transport_time": 0,
+      "transport_mode": "none",
+      "distance": 0
+    },
+    {
+      "id": "c5",
+      "source_id": "wip",
+      "target_id": "alternate",
+      "transport_time": 0,
+      "transport_mode": "none",
+      "distance": 0
+    },
+    {
+      "id": "c6",
+      "source_id": "alternate",
+      "target_id": "exit",
+      "transport_time": 0,
+      "transport_mode": "none",
+      "distance": 0
+    }
+  ]
+}

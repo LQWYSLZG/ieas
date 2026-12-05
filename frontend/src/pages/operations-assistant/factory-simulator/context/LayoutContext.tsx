@@ -5,7 +5,9 @@
  * connections) and scenarios via useReducer + Context.
  */
 
-import React, { createContext, useContext, useReducer } from "react";
+import React, { createContext, useContext, useReducer, useRef, useSyncExternalStore } from "react";
+import { manufacturingImportId, workspace } from "../../../../platform/workspace/store";
+import { clearToolSettings } from "../../../../platform/workspace/tool-settings";
 import type { Layout, LayoutAction, Operation, Scenario } from "../types";
 
 const MAX_SCENARIOS = 10;
@@ -35,6 +37,7 @@ interface LayoutContextValue {
   layout: Layout;
   scenarios: Scenario[];
   dispatch: React.Dispatch<LayoutAction>;
+  beginImport: () => () => boolean;
 }
 
 const LayoutContext = createContext<LayoutContextValue | undefined>(undefined);
@@ -425,14 +428,58 @@ function layoutReducer(state: LayoutState, action: LayoutAction): LayoutState {
   }
 }
 
-export function LayoutProvider({ children }: { children: React.ReactNode }) {
-  const [state, dispatch] = useReducer(layoutReducer, initialState);
+// Retain the editable project in this browser tab when its route unmounts.
+let sessionState = initialState;
+let sessionImportGeneration = 0;
+const sessionListeners = new Set<() => void>();
+let hasWorkbook = false;
 
+function getSessionLayout() { return sessionState; }
+function subscribeToSessionLayout(listener: () => void) {
+  sessionListeners.add(listener);
+  return () => { sessionListeners.delete(listener); };
+}
+
+function dispatchSessionLayout(action: LayoutAction) {
+  if (action.type === "CLEAR") clearToolSettings("manufacturing");
+  if (action.type === "CLEAR" || action.type === "LOAD_LAYOUT") sessionImportGeneration++;
+  sessionState = layoutReducer(sessionState, action);
+  sessionListeners.forEach(listener => listener());
+}
+
+workspace.subscribe(event => {
+  const hasWorkbookNow = workspace.list().some(dataset => dataset.id === manufacturingImportId);
+  const removedWorkbook = hasWorkbook && !hasWorkbookNow;
+  hasWorkbook = hasWorkbookNow;
+  if (event === "clear" || removedWorkbook) dispatchSessionLayout({ type: "CLEAR" });
+});
+
+function SessionLayoutProvider({ children }: { children: React.ReactNode }) {
+  const state = useSyncExternalStore(subscribeToSessionLayout, getSessionLayout);
+  function beginImport() {
+    const generation = ++sessionImportGeneration;
+    return () => generation === sessionImportGeneration;
+  }
   return (
-    <LayoutContext.Provider value={{ layout: state.layout, scenarios: state.scenarios, dispatch }}>
+    <LayoutContext.Provider value={{ ...state, dispatch: dispatchSessionLayout, beginImport }}>
       {children}
     </LayoutContext.Provider>
   );
+}
+
+function LocalLayoutProvider({ children }: { children: React.ReactNode }) {
+  const [state, dispatch] = useReducer(layoutReducer, initialState);
+  const importGeneration = useRef(0);
+  function beginImport() {
+    const generation = ++importGeneration.current;
+    return () => generation === importGeneration.current;
+  }
+  return <LayoutContext.Provider value={{ ...state, dispatch, beginImport }}>{children}</LayoutContext.Provider>;
+}
+
+export function LayoutProvider({ children, shared = false }: { children: React.ReactNode; shared?: boolean }) {
+  const Provider = shared ? SessionLayoutProvider : LocalLayoutProvider;
+  return <Provider>{children}</Provider>;
 }
 
 export function useLayout(): LayoutContextValue {

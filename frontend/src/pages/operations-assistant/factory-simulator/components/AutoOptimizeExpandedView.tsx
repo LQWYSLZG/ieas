@@ -36,7 +36,7 @@ export interface AutoOptimizeExpandedViewProps {
 }
 
 const sectionHeadingStyle: React.CSSProperties = {
-  color: "#d4a017",
+  color: "var(--app-accent, #a8c7e7)",
   fontSize: "1.15rem",
   fontWeight: 700,
   letterSpacing: "0.3px",
@@ -72,9 +72,7 @@ export function AutoOptimizeExpandedView({
         <div className="ao-expanded__setup">
           <h2 style={sectionHeadingStyle}>Auto-Optimize</h2>
           <p className="ao-expanded__intro">
-            Use advanced models to search for a better station assignment and staffing settings
-            automatically, then review a current state and after state comparison before applying any
-            changes on your simulation canva.
+            Plan machine counts and task assignments for one automated serial line. Review the simulated output before applying changes.
           </p>
 
           <button
@@ -89,7 +87,7 @@ export function AutoOptimizeExpandedView({
           {isRunning && (
             <div className="ao-expanded__status" role="status" aria-live="polite">
               <span aria-hidden="true" className="factory-simulator-optimize-spinner" />
-              Auto-Optimize is running. This can take up to 30 seconds.
+              Auto-Optimize is running. The solver has 30 seconds, followed by a simulation check.
             </div>
           )}
 

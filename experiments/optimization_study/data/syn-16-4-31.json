@@ -1,0 +1,280 @@
+{
+  "instance_id": "syn-16-4-31",
+  "source": "Synthetic",
+  "seed": 31,
+  "tasks": [
+    {
+      "id": "T01",
+      "seconds": 22,
+      "origin": 0,
+      "eligible": [
+        0
+      ]
+    },
+    {
+      "id": "T02",
+      "seconds": 13,
+      "origin": 0,
+      "eligible": [
+        0,
+        1,
+        2
+      ]
+    },
+    {
+      "id": "T03",
+      "seconds": 14,
+      "origin": 0,
+      "eligible": [
+        0,
+        1,
+        2
+      ]
+    },
+    {
+      "id": "T04",
+      "seconds": 11,
+      "origin": 0,
+      "eligible": [
+        0,
+        1,
+        2
+      ]
+    },
+    {
+      "id": "T05",
+      "seconds": 23,
+      "origin": 1,
+      "eligible": [
+        0,
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "T06",
+      "seconds": 22,
+      "origin": 1,
+      "eligible": [
+        0,
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "T07",
+      "seconds": 29,
+      "origin": 1,
+      "eligible": [
+        0,
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "T08",
+      "seconds": 28,
+      "origin": 1,
+      "eligible": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "T09",
+      "seconds": 15,
+      "origin": 2,
+      "eligible": [
+        0,
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "T10",
+      "seconds": 22,
+      "origin": 2,
+      "eligible": [
+        0,
+        1,
+        2
+      ]
+    },
+    {
+      "id": "T11",
+      "seconds": 16,
+      "origin": 2,
+      "eligible": [
+        0,
+        1,
+        2
+      ]
+    },
+    {
+      "id": "T12",
+      "seconds": 20,
+      "origin": 2,
+      "eligible": [
+        0,
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "T13",
+      "seconds": 11,
+      "origin": 3,
+      "eligible": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "T14",
+      "seconds": 28,
+      "origin": 3,
+      "eligible": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "T15",
+      "seconds": 20,
+      "origin": 3,
+      "eligible": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "T16",
+      "seconds": 13,
+      "origin": 3,
+      "eligible": [
+        3
+      ]
+    }
+  ],
+  "stations": [
+    {
+      "id": "S1",
+      "min": 1,
+      "max": 3,
+      "current": 3,
+      "availability": 1
+    },
+    {
+      "id": "S2",
+      "min": 1,
+      "max": 3,
+      "current": 3,
+      "availability": 1
+    },
+    {
+      "id": "S3",
+      "min": 1,
+      "max": 3,
+      "current": 3,
+      "availability": 1
+    },
+    {
+      "id": "S4",
+      "min": 1,
+      "max": 3,
+      "current": 3,
+      "availability": 1
+    }
+  ],
+  "precedences": [
+    [
+      "T01",
+      "T08"
+    ],
+    [
+      "T01",
+      "T13"
+    ],
+    [
+      "T02",
+      "T10"
+    ],
+    [
+      "T02",
+      "T11"
+    ],
+    [
+      "T02",
+      "T13"
+    ],
+    [
+      "T03",
+      "T12"
+    ],
+    [
+      "T03",
+      "T13"
+    ],
+    [
+      "T03",
+      "T14"
+    ],
+    [
+      "T04",
+      "T11"
+    ],
+    [
+      "T04",
+      "T15"
+    ],
+    [
+      "T04",
+      "T16"
+    ],
+    [
+      "T05",
+      "T07"
+    ],
+    [
+      "T06",
+      "T14"
+    ],
+    [
+      "T06",
+      "T15"
+    ],
+    [
+      "T07",
+      "T14"
+    ],
+    [
+      "T07",
+      "T16"
+    ],
+    [
+      "T09",
+      "T11"
+    ],
+    [
+      "T11",
+      "T16"
+    ],
+    [
+      "T14",
+      "T15"
+    ]
+  ],
+  "takt": 60,
+  "util": 0.85,
+  "cap": 12,
+  "machine_weight": 1
+}

@@ -3,11 +3,13 @@ export type ImportPolicy = "keep" | "exclude" | "strict";
 export type Audit = {
  policy: ImportPolicy; candidates:number; accepted:number; excluded:number;
  counts:Record<string,number>;
- issues:{file:string;sheet:string;row:number;reason:string}[];
+ issues:{file:string;sheet:string;row:number;reason:string;field?:string;value?:string}[];
  mappings:{file:string;sheet:string;field:string;column:string}[];
  sources:{name:string;sha256:string|null}[];
 };
+type SourceRow = { file: string; fileIndex: number; sheet: string; row: number };
 export type Sale = {
+  source?: SourceRow;
   unit?:string; currency?:string;
   item: string;
   qty: number;
@@ -19,6 +21,8 @@ export type Sale = {
   value: number | null;
 };
 export type Stock = {
+  snapshotDate?: string;
+  source?: SourceRow;
   unit?:string; currency?:string;
   item: string;
   qty: number;
@@ -44,6 +48,7 @@ export type Data = {
   practice?: { previous: Data; scope: string };
 };
 const aliases: Record<string, string> = {
+  snapshot:"snapshot date|as of date",
   unit:"uom|unit of measure", currency:"currency|currency code", line:"line id|invoice line id",
   item: "item name|sku|sku name|product|product name|item|description|part number",
   qty: "quantity|qty|units|sales qty|order qty|quantity sold",
@@ -92,13 +97,13 @@ export async function parseFiles(files: File[], policy: ImportPolicy = "keep", a
   const invoiceItems = new Map<string, Set<string>>();
   let skipped = 0;
   const audit:Audit={policy,candidates:0,accepted:0,excluded:0,counts:{},issues:[],mappings:[],sources:[]};
-  const issue=(file:string,sheet:string,row:number,reason:string)=>{
+  const issue=(file:string,sheet:string,row:number,reason:string,field?:string,value?:string)=>{
     audit.counts[reason]=(audit.counts[reason]??0)+1;
-    if(audit.issues.length<200)audit.issues.push({file,sheet,row,reason});
+    if(audit.issues.length<200)audit.issues.push({file,sheet,row,reason,...(field && {field,value})});
   };
   const lineIds=new Map<string,string>();
   if (files.length > 10 || files.reduce((n,f)=>n+f.size,0)>30*1024*1024) throw Error("Use at most 10 files and 30 MB total per upload.");
-  for (const file of files) {
+  for (const [fileIndex, file] of files.entries()) {
     if (!/\.(xlsx|xls|csv)$/i.test(file.name)) {
       throw Error(`${file.name}: unsupported file type. Select an Excel (.xlsx or .xls) or CSV file.`);
     }
@@ -120,7 +125,9 @@ export async function parseFiles(files: File[], policy: ImportPolicy = "keep", a
     let hasItem = false;
     let hasQuantity = false;
     for (const name of book.SheetNames) {
-      const rows = XLSX.utils.sheet_to_json<unknown[]>(book.Sheets[name], {
+      const sheet = book.Sheets[name];
+      const rangeStart = sheet["!ref"] ? XLSX.utils.decode_range(sheet["!ref"]).s.r : 0;
+      const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
         header: 1,
         blankrows: true,
       });
@@ -145,9 +152,11 @@ export async function parseFiles(files: File[], policy: ImportPolicy = "keep", a
       if (rows.length > 100001 || sales.length + rows.length > 200001) throw Error("Use up to 100,000 rows per sheet and 200,000 total demand rows.");
       for (const [index,row] of rows.slice(1).entries()) {
         if(!row.some(v=>String(v??'').trim()))continue;
-        const ref=index+2;
+        const ref = rangeStart + index + 2;
         if(cols.qty>=0)audit.candidates++;
-        const note=(reason:string)=>issue(file.name,name,ref,reason);
+        const note=(reason:string,key?:string)=>issue(file.name,name,ref,reason,
+          key ? String(rows[0][cols[key]] ?? key) : undefined,
+          key ? String(row[cols[key]] ?? "").slice(0,100) || "(blank)" : undefined);
         const rejectInStrictMode = (reason: string) => {
           if (policy === "strict") throw Error(`${file.name} / ${name} row ${ref}: ${reason} Correct the row and re-import.`);
         };
@@ -163,7 +172,7 @@ export async function parseFiles(files: File[], policy: ImportPolicy = "keep", a
         if (!item) {
           rejectInStrictMode("Item Name is missing.");
           if(cols.qty>=0)skipped++;
-          note("Missing item identifier — excluded");
+          note("Missing item identifier — excluded", "item");
           continue;
         }
         for (const k of ["lead", "cost", "leadStd", "moq", "pack", "capacity", "onOrder", "backorders", "dueDays"]) {
@@ -171,8 +180,12 @@ export async function parseFiles(files: File[], policy: ImportPolicy = "keep", a
             throw Error(file.name + ": invalid " + k + " for " + item + ". Use nonnegative numbers; pack sizes must be positive whole numbers.");
         }
         if (cols.stock >= 0 && (onHand === null || onHand < 0)) throw Error(file.name + ": invalid Current Stock for " + item);
+        const snapshot = str("snapshot") ? date(row[cols.snapshot], !!book.Workbook?.WBProps?.date1904) : null;
+        if (str("snapshot") && snapshot === null) throw Error(`${file.name} / ${name} row ${ref}: Snapshot Date must be an Excel date or YYYY-MM-DD.`);
         if (onHand !== null && onHand >= 0)
           stock.push({
+            snapshotDate: snapshot === null ? undefined : new Date(snapshot * 86400000).toISOString().slice(0, 10),
+            source: { file: file.name, fileIndex, sheet: name, row: ref },
             item, unit:str("unit").toUpperCase(), currency:str("currency").toUpperCase(),
             qty: onHand,
             location,
@@ -196,27 +209,28 @@ export async function parseFiles(files: File[], policy: ImportPolicy = "keep", a
         if (duplicate) rejectInStrictMode("Duplicate invoice line.");
         if ((str("price") && price === null) || (str("value") && num("value") === null)) {
           rejectInStrictMode("Unit Price or Revenue is not numeric.");
-          note("Invalid Unit Price or Revenue — usable values only");
+          note("Invalid Unit Price or Revenue — usable values only", str("price") && price === null ? "price" : "value");
         }
         if (qty === null || qty <= 0 || (duplicate && policy==='exclude')) {
-          note(qty===null?'Invalid quantity — excluded':qty<=0?'Nonpositive quantity / return — excluded':'Suspected duplicate — excluded by policy');
+          note(qty===null?'Invalid quantity — excluded':qty<=0?'Nonpositive quantity / return — excluded':'Suspected duplicate — excluded by policy', qty === null || qty <= 0 ? 'qty' : 'invoice');
           skipped++;
           continue;
         }
-        if (duplicate) note('Suspected duplicate — retained for review');
+        if (duplicate) note('Suspected duplicate — retained for review', 'invoice');
         if (invoice) {
           const group = JSON.stringify([invoice, item, qty, location]);
           const lines = invoiceItems.get(group) ?? new Set<string>();
           const line = str("line");
           if (!duplicate && lines.size && (!line || lines.has("") || lines.has(line))) {
-            note("Similar invoice line — retained for review");
+            note("Similar invoice line — retained for review", "invoice");
           }
           lines.add(line);
           invoiceItems.set(group, lines);
         }
         if (invoice) seen.add(key);
-        if(day===null)note('Missing or invalid date — dated analysis blocked');
+        if(day===null)note('Missing or invalid date — dated analysis blocked','day');
         sales.push({
+          source: { file: file.name, fileIndex, sheet: name, row: ref },
           item, unit:str("unit").toUpperCase(),currency:str("currency").toUpperCase(),
           qty,
           day,

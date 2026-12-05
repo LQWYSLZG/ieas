@@ -1,0 +1,36 @@
+{
+  "tiny-5-3": {
+    "before_mean": 540.05,
+    "after_mean": 540.05,
+    "delta_pct": 0.0,
+    "paired_difference_mean": 0.0,
+    "paired_difference_variance": 0.0,
+    "arrival_multiple": 1.5,
+    "target_per_hour": 360.0,
+    "before_target_count": 20,
+    "after_target_count": 20,
+    "within_screening_tolerance_count": 20,
+    "duration_seconds": 7200,
+    "warmup_seconds": 600,
+    "operator_pool": 1,
+    "baseline_machines": 4,
+    "proposed_machines": 3
+  },
+  "syn-08-3-17": {
+    "before_mean": 89.9,
+    "after_mean": 71.9,
+    "delta_pct": -20.022246941045605,
+    "paired_difference_mean": -18.0,
+    "paired_difference_variance": 0.15789473684210525,
+    "arrival_multiple": 1.5,
+    "target_per_hour": 60.0,
+    "before_target_count": 20,
+    "after_target_count": 20,
+    "within_screening_tolerance_count": 0,
+    "duration_seconds": 7200,
+    "warmup_seconds": 600,
+    "operator_pool": 1,
+    "baseline_machines": 6,
+    "proposed_machines": 4
+  }
+}

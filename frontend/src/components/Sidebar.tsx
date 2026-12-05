@@ -10,6 +10,7 @@ import {
 } from "../config/appRegistry";
 import { asset } from "../lib/asset";
 
+import { DatabaseAvatar } from "./DatabaseAvatar";
 import { CircuitBoard } from "./CircuitBoard";
 
 export interface SidebarProps {
@@ -60,14 +61,22 @@ export function Sidebar({ onNavigate }: SidebarProps) {
         </NavLink>
       ))}
 
-      {/* Section: Coming Soon */}
-      <div className="sidebar-section-label sidebar-planned-label">Coming Soon</div>
+      {plannedModules.length > 0 && (
+        <>
+          <div className="sidebar-section-label sidebar-planned-label">Coming Soon</div>
+          {plannedModules.map(module => (
+            <div className="sidebar-coming-item" key={module.id}>
+              <img className="sidebar-link-icon" src={asset(module.icon)} alt="" />
+              {module.displayName.replace(" Assistant", "")}
+            </div>
+          ))}
+        </>
+      )}
 
-      {plannedModules.map((module) => (
-        <div className="sidebar-coming-item" key={module.id}>
-          <img className="sidebar-link-icon" src={asset(module.icon)} alt="" />{module.displayName.replace(" Assistant", "")}
-        </div>
-      ))}
+      <NavLink to="/database-management" className="database-launcher" aria-label="Database Management" onClick={onNavigate}>
+        <DatabaseAvatar />
+        <span aria-hidden="true" className="database-launcher-tooltip">Database Management</span>
+      </NavLink>
 
       {/* Footer */}
       <div className="sidebar-footer">© 2026 FORGEYI</div>

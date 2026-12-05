@@ -14,7 +14,7 @@ export default function OperationsAssistant() {
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21V10l6 3V8l6 3V3h4l2 18z M7 17h2m3 0h2m3 0h1" /></svg>
           <span className="simulator-launch">OPEN SIMULATOR</span>
           <h3>Factory Floor Simulator</h3>
-          <p>Design factory layouts, run discrete event simulations, identify bottlenecks, and receive optimization recommendations.</p>
+          <p>Simulate a production line to measure throughput, queues and bottlenecks.</p>
         </Link>
       </div>
     </section>

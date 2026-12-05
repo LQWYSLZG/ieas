@@ -1,3 +1,4 @@
+import { useToolSetting } from "../../../../platform/workspace/tool-settings";
 /**
  * SimulatorCanvas: Main Konva canvas for the Factory Floor Simulator.
  *
@@ -88,8 +89,9 @@ export default function SimulatorCanvas({
     width: DEFAULT_STAGE_WIDTH,
     height: DEFAULT_STAGE_HEIGHT,
   });
-  const [stagePos, setStagePos] = useState<Konva.Vector2d>({ x: 0, y: 0 });
-  const [stageScale, setStageScale] = useState(1);
+  const [savedPosition, setStagePos] = useToolSetting<Konva.Vector2d | null>("canvas-position", null);
+  const stagePos = savedPosition ?? {x: 0, y: 0};
+  const [stageScale, setStageScale] = useToolSetting("canvas-zoom", 1);
   // True while the stage itself is being dragged (panning) so we can suppress
   // the background click that would otherwise clear the selection.
   const isPanningRef = useRef(false);
@@ -126,10 +128,6 @@ export default function SimulatorCanvas({
     }
   }, [layout.floor_plan]);
 
-  // Ensures the initial view is centered on the working area only once, so
-  // zoom in/out feels anchored to the middle rather than drifting to a corner.
-  const didInitCenterRef = useRef(false);
-
   // Panning uses the middle mouse button (button 1). Left-drag on empty
   // background is reserved for marquee (rectangle) multi-select, which is the
   // natural, expected gesture. (Space is already bound to "duplicate", so we
@@ -140,6 +138,7 @@ export default function SimulatorCanvas({
     const wrapper = wrapperRef.current;
     if (!wrapper) return;
 
+    let needsCenter = true;
     const measure = () => {
       const rect = wrapper.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
@@ -153,8 +152,8 @@ export default function SimulatorCanvas({
         // viewport at 100% zoom. Centering on the actual element centroid (or a
         // sensible work origin when empty) means zoom in/out pivots on what the
         // user sees as the center, instead of appearing to drift to a corner.
-        if (!didInitCenterRef.current) {
-          didInitCenterRef.current = true;
+        if (needsCenter) {
+          needsCenter = false;
           const els = elementMapRef.current;
           let focusX = 500; // fallback: center of the initial work area
           let focusY = 380;
@@ -169,10 +168,10 @@ export default function SimulatorCanvas({
             focusX = (minX + maxX) / 2;
             focusY = (minY + maxY) / 2;
           }
-          setStagePos({
+          setStagePos(previous => previous ?? ({
             x: rect.width / 2 - focusX,
             y: rect.height / 2 - focusY,
-          });
+          }));
         }
       }
     };
@@ -185,7 +184,7 @@ export default function SimulatorCanvas({
     const observer = new ResizeObserver(measure);
     observer.observe(wrapper);
     return () => observer.disconnect();
-  }, []);
+  }, [setStagePos]);
 
   // Memoize element list and map to avoid recreating on every render
   const allElements = useCallback((): CanvasElement[] => [
@@ -995,7 +994,7 @@ export default function SimulatorCanvas({
         style={{
           minWidth: "48px",
           textAlign: "center",
-          color: "#d4a017",
+          color: "var(--app-accent, #a8c7e7)",
           fontSize: "0.8rem",
           fontWeight: 600,
           fontVariantNumeric: "tabular-nums",

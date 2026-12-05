@@ -87,15 +87,10 @@ export async function apiRequest<T>(
       signal: controller.signal,
     });
 
-    clearTimeout(timeoutId);
-
     if (!response.ok) {
-      let body: unknown;
-      try {
-        body = await response.json();
-      } catch {
-        body = await response.text().catch(() => undefined);
-      }
+      const text = await response.text();
+      let body: unknown = text;
+      try { body = JSON.parse(text); } catch { /* Preserve the server's text error. */ }
 
       const error: ApiError = {
         status: response.status,
@@ -116,8 +111,6 @@ export async function apiRequest<T>(
     // For non-JSON responses, return the text as unknown cast to T
     return (await response.text()) as unknown as T;
   } catch (err: unknown) {
-    clearTimeout(timeoutId);
-
     // If it's already an ApiError we threw above, re-throw it
     if (isApiError(err)) {
       throw err;
@@ -135,6 +128,8 @@ export async function apiRequest<T>(
       isNetworkError: true,
     };
     throw error;
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 

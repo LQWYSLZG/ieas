@@ -1,43 +1,50 @@
-import {useEffect,useMemo,useRef,useState} from "react";
+import { useToolSetting } from "../../platform/workspace/tool-settings";
+import { TermHelp } from "../../components/TermHelp";
+import {useEffect,useMemo,useRef,type ReactNode} from "react";
 import {workbookBytes,type Row} from "./workbook";
 export function Table({
   title,
   rows,
   choose,
   compact = false,
+  controls, columns, review,
 }: {
   compact?: boolean;
+  controls?: ReactNode;
+  columns?: string[];
+  review?: (row:Row)=>void;
   title: string;
   rows: Row[];
   choose?: (s: string) => void;
 }) {
-  const [query, setQuery] = useState(""),
-    [page, setPage] = useState(0),
-    url = useRef("");
+  const [query, setQuery] = useToolSetting(["Table.query", title], "");
+  const [page, setPage] = useToolSetting(["Table.page", title], 0);
+  const url = useRef("");
   useEffect(
     () => () => {
       if (url.current) URL.revokeObjectURL(url.current);
     },
     [],
   );
+  const activeQuery = controls == null ? query.toLowerCase() : "";
   const filtered = useMemo(
     () =>
-      rows.filter((r) =>
+      !activeQuery ? rows : rows.filter((r) =>
         Object.values(r).some((v) =>
           String(v ?? "")
             .toLowerCase()
-            .includes(query.toLowerCase()),
+            .includes(activeQuery),
         ),
       ),
-    [query, rows],
+    [activeQuery, rows],
   );
   const pages = Math.max(1, Math.ceil(filtered.length / 20)),
     current = Math.min(page, pages - 1),
-    keys = Object.keys(rows[0] ?? {});
+    keys = columns ?? Object.keys(rows[0] ?? {});
   return (
     <section className={compact ? "sc-quality-table" : "sc-panel"}>
       <div className="sc-bar">
-        <h2>{title}</h2>
+        <h2><TermHelp term={title}/></h2>
         {filtered.length > 0 && (
           <a
             download={title + ".xlsx"}
@@ -56,7 +63,7 @@ export function Table({
           </a>
         )}
       </div>
-      {(!compact || rows.length > 20) && <label>
+      {controls ?? ((!compact || rows.length > 20) && <label>
         Filter results
         <input
           value={query}
@@ -66,13 +73,13 @@ export function Table({
             setPage(0);
           }}
         />
-      </label>}
-      <div className="sc-scroll">
+      </label>)}
+      <div className="sc-scroll" role="region" aria-label={title + " table"} tabIndex={0}>
         <table>
           <thead>
             <tr>
               {keys.map((k) => (
-                <th key={k}>{k}</th>
+                <th scope="col" key={k}><TermHelp term={k}/></th>
               ))}
             </tr>
           </thead>
@@ -81,10 +88,11 @@ export function Table({
               <tr key={i}>
                 {keys.map((k, j) => (
                   <td key={k}>
-                    {choose && j === 0 ? (
+                    {(choose || review) && j === 0 ? (
                       <button
                         className="sc-item"
-                        onClick={() => choose(String(r[k]))}
+                        aria-haspopup={review?"dialog":undefined}
+                        onClick={() => review ? review(r) : choose?.(String(r[k]))}
                       >
                         {r[k]}
                       </button>

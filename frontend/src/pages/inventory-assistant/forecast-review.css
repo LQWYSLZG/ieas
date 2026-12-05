@@ -1,0 +1,71 @@
+.fc-desk { display:grid;grid-template-columns:minmax(200px, .31fr) minmax(0,1fr);gap:14px;align-items:start;color:#ecf1eb;container-type:inline-size }
+.fc-desk :is(h2,h3,dl,dd,figure,p) { margin:0 }
+.fc-parameters,.fc-chart-card,.fc-measures,.fc-decision,.fc-invalid { border:1px solid #35443a;border-radius:12px;background:#1a241e;min-width:0 }
+.fc-desk h2 { font-size:1.12rem;line-height:1.3;letter-spacing:0;color:#edf4ed }
+.fc-desk h3 {font-size:1rem;color:#e6eee7;line-height:1.35}
+.fc-parameters { padding:20px;display:grid;gap:18px;background:linear-gradient(155deg,#23342a,#19221d 73%) }
+.fc-fields { display:grid;gap:14px }
+.fc-fields label {display:grid;gap:5px;color:#c3cec5;font-size:.89rem;font-weight:550;min-width:0}
+.fc-fields :is(input,select) {box-sizing:border-box;width:100%;min-width:0;height:2.6rem;border:1px solid #506055;border-radius:6px;padding:0 .65rem;background-color:#141d17;color:#f0f3ed;font-size:.94rem;color-scheme:dark}
+.fc-desk button {cursor:pointer}
+.fc-desk button:disabled {opacity:.55;cursor:default}
+.fc-parameters .fc-run { color:#132319;font-weight:730;border-radius:7px;border:1px solid #badac3;padding:.8rem .6rem;background-color:#b4dbbe;background-image:linear-gradient(90deg,#b9ddc2 30%,#afcdb8dd),var(--circuit-pattern);background-size:auto,140px }
+.fc-parameters p,.fc-parameters .sc-engine-status {font-size:.86rem;color:#e9d6a5;line-height:1.45;overflow-wrap:anywhere}
+.fc-analysis {min-width:0;display:grid;gap:14px}
+.fc-measures {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));background:#202d25;overflow:hidden}
+.fc-measures>div {padding:15px clamp(10px,1.6vw,22px);min-width:0}
+.fc-measures>div+div {border-left:1px solid #405045}
+.fc-measures dt,.fc-chart-meta,.fc-sheet-title span,.fc-measures span,.fc-legend {font-size:.84rem;color:#bacabe}
+.fc-measures dd {font-variant-numeric:tabular-nums;font-size:clamp(1.25rem,2.4vw,2.25rem);line-height:1.12;margin:.35rem 0;color:#f4f8f1;font-weight:650;letter-spacing:-.04em;overflow-wrap:anywhere}
+.fc-measures dd small,.fc-decision strong small {font-size:.78rem;font-weight:500;letter-spacing:0;color:#ccd9ce}
+.fc-measures>div:first-child dd {color:#a9e2c5}
+.fc-chart-card {padding:17px 20px 14px;background:#18221c}
+.fc-plot figcaption,.fc-chart-meta,.fc-sheet-title,.fc-dialog header {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.fc-legend {display:inline-flex;align-items:center;gap:6px}
+.fc-legend i {width:18px;border-top:3px solid #94dabe}
+.fc-legend i+i {border-top:dashed 2px #e8bd70;margin-left:7px}
+.fc-chart-meta {margin:.8rem 0 .2rem;font-variant-numeric:tabular-nums}
+.fc-plot svg {display:block;width:100%;overflow:visible}
+.fc-plot svg text {fill:#bdcdc2;font:12px system-ui,sans-serif}
+.fc-sheet-title {margin-top:8px}
+.fc-periods {max-width:100%;min-width:0;overflow-x:auto;scrollbar-width:none;margin-top:8px;border:1px solid #394a3f;border-radius:7px}
+.fc-periods::-webkit-scrollbar {display:none}
+.fc-periods:focus-visible {outline:2px solid #a8d5b3;outline-offset:2px}
+.sc-workspace .fc-periods table {border-collapse:collapse;width:max-content;min-width:100%;text-align:center;white-space:nowrap;font-variant-numeric:tabular-nums}
+.fc-periods :is(td,th) {min-width:5.5rem;user-select:none;padding:.45rem .8rem;border:0;text-align:center}
+.fc-periods th {background:#223128;color:#becfc1;font-size:.82rem;font-weight:550}
+.fc-periods td {font-size:.96rem;color:#f1f4ed}
+.fc-decision {grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;background:#19231c}
+.fc-decision>div {padding:15px 20px;display:grid;gap:6px;justify-items:start}
+.fc-decision>div+div {border-left:1px solid #39493e}
+.fc-decision strong {color:#e5d1a0;font-size:1rem}
+.fc-decision p,.fc-dialog p,.fc-dialog li {color:#c5d1c7;font-size:.9rem;line-height:1.45}
+.fc-decision button,.fc-dialog button {border:1px solid #546959;background:#27382d;color:#deeee2;font:inherit;font-size:.85rem;padding:.45rem .8rem;border-radius:6px}
+.fc-decision button:hover:enabled,.fc-run:hover:enabled {filter:brightness(1.12)}
+.fc-invalid {padding:1.5rem}
+.fc-dialog {background:#1a241e;border:1px solid #607366;border-radius:12px;color:#edf4ed;width:min(760px,90vw);max-height:85vh;padding:0}
+.fc-dialog::backdrop {background:#080e0bd1}
+.fc-dialog>div {padding:22px;display:grid;gap:15px}
+.fc-dialog header {position:sticky;top:0;background:#1a241e;padding:.5rem 0;z-index:1}
+.fc-dialog ul {padding-left:1.3rem;margin:0}
+@media(max-width:1100px) { .fc-desk {grid-template-columns:185px minmax(0,1fr)} .fc-parameters,.fc-chart-card {padding:14px} }
+@media(max-width:860px) { .fc-desk {grid-template-columns:minmax(0,1fr)} .fc-fields {grid-template-columns:repeat(2,minmax(0,1fr))} .fc-parameters {gap:10px} .fc-run {justify-self:start;min-width:12em} }
+@media(max-width:580px) { .fc-desk {gap:10px} .fc-measures>div {padding:10px 7px} .fc-measures dt,.fc-measures span {font-size:.78rem} .fc-measures dd small {display:block} .fc-decision {grid-template-columns:1fr} .fc-decision>div+div {border:0;border-top:1px solid #39493e} .fc-legend {font-size:.79rem} }
+/* Keep the forecast worksheet independent of the suite's generic section and form spacing. */
+.sc-workspace section.fc-desk,.sc-workspace section.fc-decision {padding:0}
+.sc-workspace .fc-desk :is(h2,h3,figure,p) {margin:0}
+.sc-workspace .fc-desk h2 {font-family:inherit;font-size:1.15rem;font-weight:600;line-height:1.35}
+.sc-workspace .fc-desk h3 {font-size:1rem;line-height:1.35;font-weight:600}
+.sc-workspace .fc-fields label,.sc-workspace .fc-fields :is(input,select,input[type=number]) {width:100%}
+.sc-workspace .fc-desk .fc-plot {padding:0}
+.sc-workspace .fc-chart-card .fc-export {padding:.2rem .6rem;color:#bcddc5;border:1px solid #455d4d;font-size:.82rem;background:#1d2b22;border-radius:5px}
+.sc-workspace .fc-desk .fc-decision p {line-height:1.4}
+.sc-workspace .fc-decision>div {align-content:start}
+@media(min-width:861px) and (max-height:820px) {
+  .fc-desk,.fc-analysis {gap:10px}
+  .fc-parameters,.fc-chart-card {padding:14px}
+  .fc-parameters {gap:14px}
+  .fc-fields {gap:9px}
+  .fc-measures>div {padding-block:10px}
+  .fc-decision>div {padding:10px 14px}
+}

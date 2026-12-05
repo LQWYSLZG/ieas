@@ -1,3 +1,5 @@
+import { useToolSetting } from "../../../../platform/workspace/tool-settings";
+import { manufacturingImportId, workspace } from "../../../../platform/workspace/store";
 import React, { useRef, useState } from "react";
 import { useLayout } from "../context/LayoutContext";
 import { importTimeStudy } from "../utils/simulatorApi";
@@ -67,8 +69,14 @@ function extractErrorMessage(err: unknown): string {
  * the per-import report. On failure it shows the specific message and preserves
  * the current canvas state (no dispatch).
  */
-export function TimeStudyImporter() {
-  const { dispatch } = useLayout();
+type ImporterProps = {
+  blocked?: boolean;
+  onBusyChange?: (busy: boolean) => void;
+  onImported?: () => void;
+};
+
+export function TimeStudyImporter({ blocked, onBusyChange, onImported }: ImporterProps) {
+  const { dispatch, beginImport } = useLayout();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isImporting, setIsImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -83,10 +91,10 @@ export function TimeStudyImporter() {
   const [importedCount, setImportedCount] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
-  const [useRowOrder, setUseRowOrder] = useState(false);
+  const [useRowOrder, setUseRowOrder] = useToolSetting("TimeStudyImporter.useRowOrder", false);
 
   function openFilePicker() {
-    fileInputRef.current?.click();
+    if (!blocked && !isImporting) fileInputRef.current?.click();
   }
 
   /** Close the floating success overlay and clear its state. */
@@ -102,7 +110,10 @@ export function TimeStudyImporter() {
   }
 
   async function importFiles(files: File[]) {
-    if (files.length === 0) return;
+    if (files.length === 0 || blocked || isImporting) return;
+    const isCurrentImport = beginImport();
+    const clearVersion = workspace.clearVersion();
+    onBusyChange?.(true);
     setError(null);
     setIsWakingServer(false);
     setIsImporting(true);
@@ -111,7 +122,13 @@ export function TimeStudyImporter() {
     wakingTimerRef.current = setTimeout(() => setIsWakingServer(true), 4000);
     try {
       const result = await importTimeStudy(files, useRowOrder);
+      if (!isCurrentImport() || clearVersion !== workspace.clearVersion()) {
+        setError("The import was discarded because the factory workspace was reset or a newer import started.");
+        return;
+      }
       dispatch({ type: "IMPORT_TIME_STUDY", layout: result.layout });
+      workspace.publish(manufacturingImportId, "manufacturing", "Factory Time Study", { sourceFiles: files });
+      onImported?.();
       setReport(result.report);
       setImportedName(files.length === 1 ? files[0].name : null);
       setImportedCount(files.length);
@@ -138,6 +155,7 @@ export function TimeStudyImporter() {
       }
       setIsWakingServer(false);
       setIsImporting(false);
+      onBusyChange?.(false);
     }
   }
 
@@ -193,6 +211,7 @@ export function TimeStudyImporter() {
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           aria-busy={isImporting}
+          aria-disabled={blocked || isImporting}
         >
           {isImporting ? (
             <div className="ts-importer__busy">
@@ -207,7 +226,7 @@ export function TimeStudyImporter() {
                   <strong>Import Factory Data</strong>: drag &amp; drop Excel file(s) or <span className="ts-importer__link">browse</span>
                 </p>
                 <p className="ts-importer__dropzone-secondary">
-                  Check File Format Guide for Detailed Requirements · one or more .xlsx / .xls
+                  Excel (.xlsx or .xls) · Sent to the simulation server
                 </p>
               </div>
             </>

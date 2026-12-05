@@ -4,7 +4,7 @@
  * Shared by ExpandedViewModal (the generic overlay shell), ResultsExpandedView,
  * and RecommendationsExpandedView (both built in later tasks). Uses the app2
  * (Manufacturing Operations Assistant) blue theme to match the compact panels:
- *   Primary: #2d5a8e, Dark: #1a2a3a, Accent (gold): #d4a017, Secondary text: #b0c8e0
+ *   Primary: #2d5a8e, Dark: #1a2a3a, Accent (gold): var(--app-accent, #a8c7e7), Secondary text: #b0c8e0
  *
  * Project rule: no em dashes or en dashes anywhere, only ASCII hyphens.
  *
@@ -61,7 +61,7 @@
   flex-direction: column;
   overflow: hidden;
   background: linear-gradient(180deg, #1a2a3a 0%, #16222f 100%) padding-box,
-    linear-gradient(155deg,#d4a017,#2d5a8e 76%) border-box;
+    linear-gradient(155deg,var(--app-accent, #a8c7e7),#2d5a8e 76%) border-box;
   border: 1px solid transparent;
   border-radius: 10px;
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
@@ -82,7 +82,7 @@
 
 .expanded-view-title {
   margin: 0;
-  color: #d4a017;
+  color: var(--app-accent, #a8c7e7);
   font-size: 1.1rem;
   font-weight: 700;
   letter-spacing: 0.5px;
@@ -106,12 +106,12 @@
   transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
 .expanded-view-close:hover {
-  background: rgba(212, 160, 23, 0.14);
+  background: rgba(168, 199, 231, 0.14);
   color: #fff;
-  border-color: #d4a017;
+  border-color: var(--app-accent, #a8c7e7);
 }
 .expanded-view-close:focus-visible {
-  outline: 2px solid #d4a017;
+  outline: 2px solid var(--app-accent, #a8c7e7);
   outline-offset: 2px;
 }
 
@@ -182,7 +182,7 @@
 
 .expanded-view-chart h3 {
   margin: 0 0 0.75rem 0;
-  color: #d4a017;
+  color: var(--app-accent, #a8c7e7);
   font-size: 0.92rem;
   font-weight: 600;
   letter-spacing: 0.5px;
@@ -328,7 +328,7 @@
 }
 .expanded-view-text-alternative caption {
   text-align: left;
-  color: #d4a017;
+  color: var(--app-accent, #a8c7e7);
   font-size: 0.78rem;
   font-weight: 600;
   margin-bottom: 4px;
@@ -420,7 +420,7 @@
   margin-top: 18px;
   padding: 16px 18px;
   background: linear-gradient(#192431,#192431) padding-box,
-    linear-gradient(155deg,#d4a017,#2d5a8e 76%) border-box;
+    linear-gradient(155deg,var(--app-accent, #a8c7e7),#2d5a8e 76%) border-box;
   border: 1px solid transparent;
   border-radius: 10px;
 }
@@ -455,7 +455,7 @@
   align-items: center;
   gap: 10px;
   margin: 14px 0 0 0;
-  color: #d4a017;
+  color: var(--app-accent, #a8c7e7);
   font-size: 0.92rem;
   font-weight: 600;
 }
@@ -477,7 +477,7 @@
   width: 100%;
   margin-top: 16px;
   padding: 12px;
-  background: #d4a017;
+  background: var(--app-accent, #a8c7e7);
   color: #1a2a3a;
   border: none;
   border-radius: 6px;

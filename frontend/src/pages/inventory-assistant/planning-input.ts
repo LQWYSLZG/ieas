@@ -3,31 +3,36 @@ import {rank,history} from "./analysis";
 import type {Data, Stock, Row} from './workbook';
 export type PlanOptions={days:number;window:number;lead:number;reviewDays:number;service:number;holding:number;orderCost:number;budget:number|null;fillTarget:number;useConstraints:boolean;useLeadVariation:boolean};
 export function buildPlanInput(data:Data,opts:PlanOptions,prefs:Record<string,string>){
-  const valid=data.sales.filter(s=>s.day!==null),last=valid.reduce((m,s)=>Math.max(m,s.day!),-Infinity);
+  const valid=data.sales.filter(s=>s.day!==null);
   if(!valid.length)throw Error('Dated demand is required. Use Excel dates or YYYY-MM-DD.');
   if(data.sales.some(s=>s.day===null))throw Error('Correct missing or invalid demand dates before planning.');
   if(!readiness(data).gates.planning)throw Error("Resolve dates, units or purchase currencies before planning.");
   const groups=new Map<string,typeof valid>();
-  for(const s of valid){const k=JSON.stringify([s.item,s.location]);if(!groups.has(k))groups.set(k,[]);groups.get(k)!.push(s);}
+  const siteDates=new Map<string,number>();
+  for(const s of valid){siteDates.set(s.location,Math.max(siteDates.get(s.location)??-Infinity,s.day!));const k=JSON.stringify([s.item,s.location]);if(!groups.has(k))groups.set(k,[]);groups.get(k)!.push(s);}
   const items=[];
   for(const [key,rows] of groups){
     const {item,location}=rows[0];
-    const first=rows.reduce((m,s)=>Math.min(m,s.day!),Infinity), length=Math.min(opts.window,last-first+1);
-    const daily=Array.from({length},()=>0);
-    for(const s of rows)if(s.day!>last-length)daily[s.day!-(last-length+1)]+=s.qty;
-    const mean=daily.reduce((a,b)=>a+b,0)/length;
-    const std=length>1?Math.sqrt(daily.reduce((a,b)=>a+(b-mean)**2,0)/(length-1)):0;
     const matches=data.stock.filter(s=>s.item===item&&s.location===location);
+    const snapshot=matches[0]?.snapshotDate;
+    const asOf=snapshot?Date.parse(snapshot)/86400000:siteDates.get(location)!;
+    const history=rows.filter(s=>s.day!<=asOf);
+    const first=history.reduce((m,s)=>Math.min(m,s.day!),Infinity);
+    const length=Math.max(0,Math.min(opts.window,asOf-first+1));
+    const daily=Array.from({length},()=>0);
+    for(const s of history)if(s.day!>asOf-length)daily[s.day!-(asOf-length+1)]+=s.qty;
+    const mean=length?daily.reduce((a,b)=>a+b,0)/length:0;
+    const std=length>1?Math.sqrt(daily.reduce((a,b)=>a+(b-mean)**2,0)/(length-1)):0;
     const supplierNames=[...new Set(matches.map(s=>s.supplier))];
     const chosen=prefs[key]??(supplierNames.length===1?supplierNames[0]:'');
     const quotes=matches.filter(s=>s.supplier===chosen);
     const quote:Partial<Stock>=quotes[0]??{};
     const stock=matches.length?matches[0].qty:null;
-    const conflict=new Set(matches.map(s=>s.qty)).size>1 || new Set(matches.map(s=>s.onOrder??0)).size>1 || new Set(matches.map(s=>s.backorders??0)).size>1 || new Set(matches.map(s=>s.dueDays??null)).size>1;
+    const conflict=new Set(matches.map(s=>s.snapshotDate??null)).size>1 || new Set(matches.map(s=>s.qty)).size>1 || new Set(matches.map(s=>s.onOrder??0)).size>1 || new Set(matches.map(s=>s.backorders??0)).size>1 || new Set(matches.map(s=>s.dueDays??null)).size>1;
     if(supplierNames.length>1&&!chosen)throw Error(`Choose a supplier for ${item} / ${location||'Unspecified'}.`);
     if(quotes.length>1 && new Set(quotes.map(s=>JSON.stringify([s.lead,s.cost,s.pack,s.moq,s.capacity,s.leadStd]))).size>1)
       throw Error(`Conflicting supplier quotes for ${item}. Supply one quote per supplier / warehouse.`);
-    items.push({item,location,mean,std,observations:length,lead:quote.lead??opts.lead,leadStd:opts.useLeadVariation?(quote.leadStd??0):0,
+    items.push({item,location,planningDate:new Date(asOf*86400000).toISOString().slice(0,10),dateBasis:snapshot?'Stock snapshot':'Latest sale at this location',unit:rows.find(r=>r.unit)?.unit??quote.unit??"",mean,std,observations:length,lead:quote.lead??opts.lead,leadStd:opts.useLeadVariation?(quote.leadStd??0):0,
       stock,conflict,cost:quote.cost??null,supplier:chosen,moq:opts.useConstraints?(quote.moq??0):0,pack:opts.useConstraints?(quote.pack??1):1,
       capacity:opts.useConstraints?(quote.capacity??null):null,onOrder:matches[0]?.onOrder??0,backorders:matches[0]?.backorders??0,dueDays:matches[0]?.dueDays??null,
       priority:mean>0?1+Math.max(0,1-(stock??0)/Math.max(1,mean*(opts.lead+opts.reviewDays))):1});
@@ -35,9 +40,9 @@ export function buildPlanInput(data:Data,opts:PlanOptions,prefs:Record<string,st
   return items;
 }
 // Equal RFM values receive equal scores; missing invoice IDs use a per-customer day fallback.
-export function reliableCustomers(sales:Data['sales']):Row[]{
+export function reliableCustomers(sales:Data['sales'], asOf?:number):Row[]{
   const valid=sales.filter(s=>s.day!==null&&s.customer);if(!valid.length)return[];
-  const last=valid.reduce((m,s)=>Math.max(m,s.day!),-Infinity),money=valid.every(s=>s.value!==null);
+  const last=asOf??valid.reduce((m,s)=>Math.max(m,s.day!),-Infinity),money=valid.every(s=>s.value!==null);
   const groups=new Map<string,typeof valid>();
   for(const s of valid){if(!groups.has(s.customer))groups.set(s.customer,[]);groups.get(s.customer)!.push(s);}
   const values=[...groups].map(([name,g])=>({name,days:last-g.reduce((m,s)=>Math.max(m,s.day!),-Infinity),orders:new Set(g.map(s=>s.invoice?'id:'+s.invoice:'date:'+s.day)).size,value:g.reduce((v,s)=>v+(money?s.value!:s.qty),0)}));

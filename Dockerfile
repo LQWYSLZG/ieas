@@ -8,9 +8,9 @@
 # ---------------------------------------------------------------------------
 # Stage 1: Build frontend
 # ---------------------------------------------------------------------------
-FROM node:20-alpine AS builder
+FROM node:24-alpine AS builder
 
-WORKDIR /build
+WORKDIR /build/frontend
 
 # Install dependencies first (layer caching)
 COPY frontend/package.json frontend/package-lock.json* ./
@@ -18,7 +18,8 @@ RUN npm ci --ignore-scripts
 
 # Copy frontend source and build
 COPY frontend/ ./
-RUN npm run build
+COPY docs/optimization-study/ /build/docs/optimization-study/
+RUN VITE_API_BASE_URL=/api/v1 npm run build -- --base=/
 
 # ---------------------------------------------------------------------------
 # Stage 2: Production
@@ -46,7 +47,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY backend/app ./app
 
 # Copy built frontend static bundle from builder stage
-COPY --from=builder /build/dist ./static
+COPY --from=builder /build/frontend/dist ./static
 
 # Create non-root user for security
 RUN useradd --create-home --shell /bin/bash appuser

@@ -1,0 +1,393 @@
+{
+  "instance_id": "syn-24-6-31",
+  "source": "Synthetic",
+  "seed": 31,
+  "tasks": [
+    {
+      "id": "T01",
+      "seconds": 22,
+      "origin": 0,
+      "eligible": [
+        0
+      ]
+    },
+    {
+      "id": "T02",
+      "seconds": 13,
+      "origin": 0,
+      "eligible": [
+        0,
+        1,
+        2
+      ]
+    },
+    {
+      "id": "T03",
+      "seconds": 14,
+      "origin": 0,
+      "eligible": [
+        0,
+        1,
+        2
+      ]
+    },
+    {
+      "id": "T04",
+      "seconds": 11,
+      "origin": 0,
+      "eligible": [
+        0,
+        1,
+        2
+      ]
+    },
+    {
+      "id": "T05",
+      "seconds": 23,
+      "origin": 1,
+      "eligible": [
+        0,
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "T06",
+      "seconds": 22,
+      "origin": 1,
+      "eligible": [
+        0,
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "T07",
+      "seconds": 29,
+      "origin": 1,
+      "eligible": [
+        0,
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "T08",
+      "seconds": 28,
+      "origin": 1,
+      "eligible": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "T09",
+      "seconds": 14,
+      "origin": 2,
+      "eligible": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    {
+      "id": "T10",
+      "seconds": 26,
+      "origin": 2,
+      "eligible": [
+        0,
+        2,
+        4
+      ]
+    },
+    {
+      "id": "T11",
+      "seconds": 21,
+      "origin": 2,
+      "eligible": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "T12",
+      "seconds": 20,
+      "origin": 2,
+      "eligible": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    {
+      "id": "T13",
+      "seconds": 20,
+      "origin": 3,
+      "eligible": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    {
+      "id": "T14",
+      "seconds": 19,
+      "origin": 3,
+      "eligible": [
+        3
+      ]
+    },
+    {
+      "id": "T15",
+      "seconds": 19,
+      "origin": 3,
+      "eligible": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": "T16",
+      "seconds": 13,
+      "origin": 3,
+      "eligible": [
+        1,
+        2,
+        3,
+        5
+      ]
+    },
+    {
+      "id": "T17",
+      "seconds": 16,
+      "origin": 4,
+      "eligible": [
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    {
+      "id": "T18",
+      "seconds": 22,
+      "origin": 4,
+      "eligible": [
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    {
+      "id": "T19",
+      "seconds": 13,
+      "origin": 4,
+      "eligible": [
+        3,
+        4,
+        5
+      ]
+    },
+    {
+      "id": "T20",
+      "seconds": 16,
+      "origin": 4,
+      "eligible": [
+        3,
+        4
+      ]
+    },
+    {
+      "id": "T21",
+      "seconds": 14,
+      "origin": 5,
+      "eligible": [
+        3,
+        4,
+        5
+      ]
+    },
+    {
+      "id": "T22",
+      "seconds": 26,
+      "origin": 5,
+      "eligible": [
+        3,
+        4,
+        5
+      ]
+    },
+    {
+      "id": "T23",
+      "seconds": 29,
+      "origin": 5,
+      "eligible": [
+        3,
+        4,
+        5
+      ]
+    },
+    {
+      "id": "T24",
+      "seconds": 13,
+      "origin": 5,
+      "eligible": [
+        5
+      ]
+    }
+  ],
+  "stations": [
+    {
+      "id": "S1",
+      "min": 1,
+      "max": 3,
+      "current": 3,
+      "availability": 1
+    },
+    {
+      "id": "S2",
+      "min": 1,
+      "max": 3,
+      "current": 3,
+      "availability": 1
+    },
+    {
+      "id": "S3",
+      "min": 1,
+      "max": 3,
+      "current": 3,
+      "availability": 1
+    },
+    {
+      "id": "S4",
+      "min": 1,
+      "max": 3,
+      "current": 3,
+      "availability": 1
+    },
+    {
+      "id": "S5",
+      "min": 1,
+      "max": 3,
+      "current": 3,
+      "availability": 1
+    },
+    {
+      "id": "S6",
+      "min": 1,
+      "max": 3,
+      "current": 3,
+      "availability": 1
+    }
+  ],
+  "precedences": [
+    [
+      "T01",
+      "T07"
+    ],
+    [
+      "T01",
+      "T12"
+    ],
+    [
+      "T02",
+      "T21"
+    ],
+    [
+      "T03",
+      "T13"
+    ],
+    [
+      "T03",
+      "T21"
+    ],
+    [
+      "T04",
+      "T18"
+    ],
+    [
+      "T05",
+      "T19"
+    ],
+    [
+      "T06",
+      "T13"
+    ],
+    [
+      "T06",
+      "T21"
+    ],
+    [
+      "T07",
+      "T17"
+    ],
+    [
+      "T07",
+      "T23"
+    ],
+    [
+      "T08",
+      "T21"
+    ],
+    [
+      "T09",
+      "T20"
+    ],
+    [
+      "T09",
+      "T21"
+    ],
+    [
+      "T10",
+      "T22"
+    ],
+    [
+      "T12",
+      "T21"
+    ],
+    [
+      "T16",
+      "T19"
+    ],
+    [
+      "T17",
+      "T19"
+    ],
+    [
+      "T18",
+      "T23"
+    ],
+    [
+      "T18",
+      "T24"
+    ],
+    [
+      "T19",
+      "T20"
+    ],
+    [
+      "T21",
+      "T22"
+    ],
+    [
+      "T21",
+      "T23"
+    ]
+  ],
+  "takt": 60,
+  "util": 0.85,
+  "cap": 18,
+  "machine_weight": 1
+}
