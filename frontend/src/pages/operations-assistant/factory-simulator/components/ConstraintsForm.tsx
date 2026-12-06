@@ -1,3 +1,4 @@
+import { LineBalancerPanel } from "./LineBalancerPanel";
 import { useToolSetting } from "../../../../platform/workspace/tool-settings";
 /**
  * ConstraintsForm: the user-editable constraints for an Auto-Optimize run.
@@ -534,6 +535,12 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
     commit({ ...constraints, locks: next });
   }
 
+  function setEligibleStation(operationKey: string, stationId: string) {
+    commit({ ...constraints, operation_eligibility: {
+      ...constraints.operation_eligibility, [operationKey]: stationId ? [stationId] : [],
+    } });
+  }
+
   // --- Precedence editing (add / remove A-before-B rules) -------------------
   // The list is seeded with the current build order. Removing a rule relaxes
   // precedence so the optimizer may resequence; adding a rule imposes a new
@@ -657,7 +664,27 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
             onChange={e => commit({ ...constraints, allow_add_machines: e.target.checked })}
             style={{ width: "auto", margin: 0 }} />
           Allow adding machines
+          <HelpIcon text="Allows more physical machines at equipped stations. When off, increases require verified interchangeable equipment transfers with no net purchase. Manual work slots stay fixed. The search can still add shared operators within staffing limits." />
         </label>
+
+        {!constraints.allow_add_machines && (
+          <details style={{ marginTop: "8px" }}>
+            <summary>Compatible equipment transfers</summary>
+            <p style={helpTextStyle}>Enter the same group name for stations only when their physical machines are interchangeable. Unassigned stations cannot receive a transfer.</p>
+            {layout.stations.filter(s => s.has_machine !== false).map(s => (
+              <label key={s.id} style={labelRowStyle}>{s.name} [{s.id}]
+                <input
+                  aria-label={`Equipment group for ${s.name}`}
+                  style={{ ...inputStyle, maxWidth: "160px" }}
+                  value={constraints.machine_relocation_groups?.[s.id] ?? ""}
+                  onChange={e => commit({ ...constraints, machine_relocation_groups: {
+                    ...constraints.machine_relocation_groups, [s.id]: e.target.value,
+                  } })}
+                />
+              </label>
+            ))}
+          </details>
+        )}
 
         {/* Optional facility caps, hidden by default. These are hard ceilings
             the facility imposes (payroll, floor space), not optimization goals,
@@ -676,7 +703,7 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
             style={{ width: "auto", margin: 0 }}
           />
           Set facility limits (optional)
-          <HelpIcon text="Optional hard caps your facility imposes, such as the most operators you can roster or the most machines you have room for. Off by default, which means no artificial limit: the optimizer uses only what the work and the utilization ceiling require." />
+          <HelpIcon text="Optional hard caps your facility imposes, such as the most operators you can roster or the most machines you have room for. Off by default. The bounded search still tests a finite range of allocations." />
         </label>
 
         {showAdvancedLimits && (
@@ -786,7 +813,7 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
       <div style={groupStyle}>
         <div style={groupTitleStyle}>
           Station locks
-          <HelpIcon text="Tasks start locked. Free to move allows reassignment on compatible automated serial lines. Other layouts keep tasks at their stations and optimize resource counts." />
+          <HelpIcon text="Tasks start locked. To consider a move on a serial route, unlock the task and confirm a destination with the necessary tooling and skills. Nonserial layouts keep station assignments." />
         </div>
         {!hasOperations ? (
           <p style={helpTextStyle}>No operations to lock yet.</p>
@@ -844,12 +871,25 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
                           >
                             {layout.stations.map((s) => (
                               <option key={s.id} value={s.id}>
-                                {s.name}
+                                {s.id === op.stationId ? s.name : `Confirm ${s.name} is compatible`}
                               </option>
                             ))}
                           </select>
                         )}
                       </div>
+                      {!isLocked && (
+                        <select
+                          aria-label={"Compatible destination for " + op.opName}
+                          value={constraints.operation_eligibility?.[op.key]?.[0] ?? ""}
+                          onChange={(e) => setEligibleStation(op.key, e.target.value)}
+                          style={{ ...inputStyle, width: "auto", maxWidth: "100%", marginTop: "4px" }}
+                        >
+                          <option value="">Choose compatible station</option>
+                          {layout.stations.filter(s => s.id !== op.stationId && s.operations.length > 0).map(s =>
+                            <option key={s.id} value={s.id}>Confirm {s.name} is compatible</option>
+                          )}
+                        </select>
+                      )}
                     </td>
                   </tr>
                 );
@@ -971,6 +1011,10 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
           </>
         )}
       </div>
+      <details style={groupStyle}>
+        <summary style={groupTitleStyle}>Line Balance</summary>
+        <LineBalancerPanel eligibility={constraints.operation_eligibility} locks={constraints.locks} precedence={constraints.precedence} />
+      </details>
     </div>
   );
 }

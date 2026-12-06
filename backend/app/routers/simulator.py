@@ -17,7 +17,7 @@ from app.simulation.models import (
     TimeStudyImportResult,
 )
 from app.simulation.engine import run_simulation
-from app.simulation.line_balancer import balance_line
+from app.simulation.line_balancer import balance_existing_line
 from app.simulation.recommender import generate_recommendations
 from app.simulation.time_study import import_time_study
 from app.simulation.validator import validate_layout
@@ -36,8 +36,11 @@ class ValidateRequest(BaseModel):
 
 
 class BalanceRequest(BaseModel):
+    operation_eligibility: dict[str, list[str]] = Field(default_factory=dict)
     layout: Layout
     takt_time: float
+    locks: list["StationLock"] = Field(default_factory=list)
+    precedence: list["PrecedenceRule"] = Field(default_factory=list)
 
 
 class ValidateResponse(BaseModel):
@@ -103,6 +106,10 @@ class OptimizeConstraints(BaseModel):
     # so there is no need to ask the user a global yes/no. A caller can still set
     # False to forbid adding machines.
     allow_add_machines: bool = True
+    # Stable operation key -> authorized destination IDs.
+    operation_eligibility: dict[str, list[str]] = Field(default_factory=dict)
+    # Station ID -> user-verified interchangeable equipment group.
+    machine_relocation_groups: dict[str, str] = Field(default_factory=dict)
     operator_weight: float = Field(default=1.0, ge=0, le=1000)  # Req 2.9
     machine_weight: float = Field(default=1.0, ge=0, le=1000)  # Req 2.9
     # Healthy utilization ceiling as a fraction (0.50 to 1.00, default 0.85). No
@@ -316,7 +323,7 @@ async def balance(request: BalanceRequest):
     422 with a specific detail.
     """
     try:
-        proposal = balance_line(request.layout, request.takt_time)
+        proposal = balance_existing_line(request.layout, request.takt_time, request.operation_eligibility, request.locks, request.precedence)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
 

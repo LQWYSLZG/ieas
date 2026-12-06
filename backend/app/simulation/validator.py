@@ -27,32 +27,15 @@ Extension points for later tasks:
 from .models import Layout
 
 
-def _source_can_reach_sink(
-    adjacency: dict[str, list[str]],
-    source_ids: set[str],
-    sink_ids: set[str],
-) -> bool:
-    """Return True if any Sink is reachable from any Source via directed edges.
-
-    Runs a single BFS seeded from every Source over the directed adjacency map.
-    As soon as a Sink id is discovered, material can flow, so the check passes.
-    """
-    if not source_ids or not sink_ids:
-        return False
-
-    visited: set[str] = set()
-    frontier: list[str] = [sid for sid in source_ids if sid in adjacency]
-    visited.update(frontier)
-
+def _reachable(adjacency, starts):
+    visited = set(starts)
+    frontier = list(starts)
     while frontier:
-        node = frontier.pop()
-        if node in sink_ids:
-            return True
-        for neighbor in adjacency.get(node, []):
+        for neighbor in adjacency.get(frontier.pop(), []):
             if neighbor not in visited:
                 visited.add(neighbor)
                 frontier.append(neighbor)
-    return False
+    return visited
 
 
 def _find_cyclic_nodes(adjacency: dict[str, list[str]]) -> set[str]:
@@ -293,8 +276,13 @@ def validate_layout(layout: Layout) -> list[str]:
     # exists, this check adds nothing (12.11). Only run when at least one Source
     # and one Sink exist so we don't duplicate the presence-check noise (12.2/12.3).
     if source_ids and sink_ids:
-        if not _source_can_reach_sink(adjacency, source_ids, sink_ids):
-            errors.append("Material cannot flow from a Source to a Sink")
+        reaches_sink = {sid: [] for sid in adjacency}
+        for origin, destinations in adjacency.items():
+            for dest in destinations:
+                reaches_sink[dest].append(origin)
+        stranded = _reachable(adjacency, source_ids) - _reachable(reaches_sink, sink_ids)
+        if stranded:
+            errors.append("Material cannot flow from a Source to a Sink through: " + ", ".join(sorted(stranded)))
 
     # ── Directed-cycle detection (Req 12.8) ─────────────────────────────────
     # Detect directed cycles among material-flow elements. Any nontrivial cycle

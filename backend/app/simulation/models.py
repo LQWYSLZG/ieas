@@ -297,7 +297,7 @@ class StationMetrics(BaseModel):
     idle_pct: float = Field(ge=0, le=100, default=0, description="% time idle (operator-wait + breakdown)")
     oee: float = Field(ge=0, le=100, default=100, description="Overall Equipment Effectiveness %")
     scrap_pct: float = Field(default=0.0, ge=0, le=100,
-        description="Scrapped / (processed + scrapped) * 100, one decimal; 0.0 when no units")
+        description="Scrapped / all processed units * 100, one decimal; 0.0 when no units")
     setup_impact: float = Field(default=0.0, ge=0,
         description="setup_time / effective_cycle_time ratio, capped at 999.0. One-time setup as applied by the engine, not a recurring per-unit loss.")
     is_bottleneck: bool = False
@@ -324,9 +324,11 @@ class OperatorMetrics(BaseModel):
     pool_id: str
     pool_name: str
     utilization: float = Field(ge=0, le=100)
-    avg_wait_time: float = Field(ge=0, description="Avg time stations wait for operator")
+    avg_wait_time: float = Field(ge=0, description="Mean observed crew-request wait in seconds, clipped to the measurement window")
+    pending_requests: int = Field(default=0, ge=0)
+    peak_busy: int = Field(default=0, ge=0)
     supplied: int = Field(ge=0, default=0, description="Operators supplied to this pool/line")
-    required: int = Field(ge=0, default=0, description="Operators required by the workstation's operations")
+    required: int = Field(ge=0, default=0, description="Largest indivisible operation crew. This is not the demand staffing requirement.")
     overstaffed: bool = Field(default=False, description="Overstaffed_Signal (supplied > required)")
 
 
@@ -355,7 +357,7 @@ class Recommendation(BaseModel):
     severity: Literal["high", "medium", "low"]
     action: str
     description: str
-    estimated_throughput_gain_pct: float = Field(ge=0, description="Estimated % improvement in throughput")
+    estimated_throughput_gain_pct: Optional[float] = Field(default=None, ge=0, description="Reserved for legacy clients. Diagnostics do not predict a gain.")
 
 
 class PerLineResult(BaseModel):
@@ -394,6 +396,8 @@ class PerLineResult(BaseModel):
 class WorkstationBalance(BaseModel):
     """Per-Workstation balance result from the Line_Balancer."""
     workstation_name: str
+    station_id: Optional[str] = None
+    operation_names: list[str] = Field(default_factory=list)
     effective_cycle_time: float = Field(ge=0, description="Sum of assigned operation cycle times (seconds)")
     pct_of_takt: float = Field(ge=0, description="Effective_Cycle_Time / takt_time * 100")
     over_takt: bool = Field(default=False, description="True when Effective_Cycle_Time exceeds takt_time")
@@ -404,7 +408,8 @@ class LineBalanceProposal(BaseModel):
     takt_time: float = Field(gt=0, description="Takt time (bin size) in seconds")
     workstations: list[WorkstationBalance] = []
     assignment: dict[str, list[str]] = Field(default_factory=dict,
-        description="Workstation name -> ordered list of assigned operation names")
+        description="Station ID -> ordered stable operation keys for an applicable layout proposal")
+    applicable: bool = False
     balance_efficiency: float = Field(ge=0, description="Sum ECT / (n_workstations * takt_time) * 100")
     best_effort: bool = Field(default=False,
         description="True when a fully balanced solution within Takt wasn't found")
@@ -449,6 +454,7 @@ class SimulationResult(BaseModel):
     source_raw_rates: dict[str, float] = Field(default_factory=dict)
     nominal_serial_rate: Optional[float] = None
     simulation_duration: float
+    random_seed: Optional[int] = None
     target_throughput: Optional[float] = None
     throughput_gap_pct: Optional[float] = None  # % below target
 

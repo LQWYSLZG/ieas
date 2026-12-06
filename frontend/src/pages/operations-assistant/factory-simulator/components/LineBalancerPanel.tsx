@@ -18,15 +18,22 @@ import { useState } from "react";
 import { useLayout } from "../context/LayoutContext";
 import { balanceLine } from "../utils/simulatorApi";
 import { isApiError } from "../../../../lib/apiClient";
-import type { LineBalanceProposal } from "../types";
+import { applyBalanceAssignment } from "../utils/applyOptimize";
+import type { Layout, LineBalanceProposal, OptimizeConstraints } from "../types";
 
 const OVER_TAKT_COLOR = "#dc3545";
 const WITHIN_TAKT_COLOR = "#28a745";
 
-export function LineBalancerPanel() {
+export function LineBalancerPanel({ eligibility, locks, precedence }: {
+  eligibility?: OptimizeConstraints["operation_eligibility"];
+  locks: OptimizeConstraints["locks"];
+  precedence: OptimizeConstraints["precedence"];
+}) {
   const { layout, dispatch } = useLayout();
   const [taktTime, setTaktTime] = useToolSetting<number>("LineBalancerPanel.taktTime", 60);
-  const [proposal, setProposal] = useState<LineBalanceProposal | null>(null);
+  const [review, setProposal] = useState<{ proposal: LineBalanceProposal; expectedLayout: Layout; takt: number; rules: string } | null>(null);
+  const proposal = review?.proposal;
+  const rules = JSON.stringify([eligibility, locks, precedence]);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -40,8 +47,8 @@ export function LineBalancerPanel() {
     setIsLoading(true);
     setError(null);
     try {
-      const result = await balanceLine(layout, taktTime);
-      setProposal(result);
+      const result = await balanceLine(layout, taktTime, eligibility, locks, precedence);
+      setProposal({ proposal: result, expectedLayout: layout, takt: taktTime, rules });
     } catch (err: unknown) {
       const message = isApiError(err)
         ? err.message
@@ -54,8 +61,13 @@ export function LineBalancerPanel() {
   }
 
   function handleApply() {
-    if (!proposal) return;
-    dispatch({ type: "APPLY_BALANCE", assignment: proposal.assignment });
+    if (!review || !proposal?.applicable) return;
+    if (review.expectedLayout !== layout || review.takt !== taktTime || review.rules !== rules || !applyBalanceAssignment(layout, proposal.assignment)) {
+      setError("This assignment cannot be applied. Run Line Balance again for the current layout.");
+      return;
+    }
+    dispatch({ type: "APPLY_BALANCE", assignment: proposal.assignment, expectedLayout: review.expectedLayout });
+    setProposal(null);
   }
 
   return (
@@ -120,7 +132,7 @@ export function LineBalancerPanel() {
             </span>
           </div>
 
-          {proposal.best_effort && (
+          {proposal.message && (
             <p
               style={{
                 fontSize: "0.78rem",
@@ -144,7 +156,7 @@ export function LineBalancerPanel() {
             <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
               {proposal.workstations.map((ws) => (
                 <li
-                  key={ws.workstation_name}
+                  key={ws.station_id}
                   style={{
                     padding: "10px 12px",
                     marginBottom: "6px",
@@ -161,7 +173,7 @@ export function LineBalancerPanel() {
                     }}
                   >
                     <span style={{ fontSize: "0.82rem", fontWeight: 600, color: "#fff" }}>
-                      {ws.workstation_name}
+                      {ws.workstation_name} [{ws.station_id}]
                     </span>
                     <span
                       style={{
@@ -181,9 +193,9 @@ export function LineBalancerPanel() {
                   <span style={{ fontSize: "0.76rem", color: "#a8b8e8" }}>
                     Effective cycle time: {ws.effective_cycle_time.toFixed(1)}s
                   </span>
-                  {proposal.assignment[ws.workstation_name] && (
+                  {ws.operation_names.length > 0 && (
                     <p style={{ fontSize: "0.74rem", color: "#8090c0", margin: "4px 0 0", lineHeight: 1.4 }}>
-                      {proposal.assignment[ws.workstation_name].join(", ")}
+                      {ws.operation_names.map((name, i) => `${name} [${proposal.assignment[ws.station_id][i]}]`).join(" → ")}
                     </p>
                   )}
                 </li>
@@ -194,6 +206,7 @@ export function LineBalancerPanel() {
           <button
             type="button"
             onClick={handleApply}
+            disabled={!proposal.applicable}
             style={{
               marginTop: "8px",
               padding: "7px 14px",

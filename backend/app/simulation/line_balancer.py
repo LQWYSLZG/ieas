@@ -177,3 +177,66 @@ def balance_line(layout: Layout, takt_time: float) -> LineBalanceProposal:
         best_effort=best_effort,
         message=message,
     )
+
+
+def balance_existing_line(layout: Layout, takt_time: float, permitted: dict[str, list[str]], locks=(), precedence=()) -> LineBalanceProposal:
+    """Evaluate actual serial workstations and authorized adjacent task moves."""
+    from ..optimization.serial_line import (
+        boundary_assignments, current_assignment, layout_with_assignment, ordered_stations, task_destinations,
+    )
+    from .validator import validate_layout
+
+    if not takt_time > 0:
+        raise ValueError("Takt time must be positive.")
+    errors = validate_layout(layout)
+    if errors:
+        raise ValueError(errors[0])
+    try:
+        stations = ordered_stations(layout)
+        serial = True
+    except ValueError:
+        stations = layout.stations
+        serial = False
+    if not stations:
+        raise ValueError("Line Balance requires at least one workstation.")
+    eligible = task_destinations(layout, permitted, locks)
+    current = current_assignment(layout)
+
+    def loads(candidate):
+        return [s.effective_cycle_time / s.num_machines for s in candidate.stations]
+
+    def score(candidate):
+        work = loads(candidate)
+        return max(work), sum(max(0, t - takt_time) for t in work), sum(t * t for t in work)
+
+    best, candidate = current, layout
+    for assignment in (boundary_assignments(layout, eligible) if serial else ()):
+        ordered = {task: (i, j) for i, s in enumerate(stations)
+                   for j, task in enumerate(assignment[s.id] or [f"{s.id} 0"])}
+        station_rank = {s.id: i for i, s in enumerate(stations)}
+        if any(ordered.get(lock.operation, (-1, 0))[0] != station_rank.get(lock.station_id)
+               for lock in locks):
+            continue
+        if any(rule.before not in ordered or rule.after not in ordered or ordered[rule.before] >= ordered[rule.after]
+               for rule in precedence):
+            continue
+        proposed = layout_with_assignment(layout, assignment)
+        if score(proposed) < score(candidate):
+            best, candidate = assignment, proposed
+    times = dict(zip((s.id for s in candidate.stations), loads(candidate)))
+    by_id = {s.id: s for s in candidate.stations}
+    proposals = [WorkstationBalance(
+        station_id=s.id, workstation_name=s.name,
+        operation_names=[op.name for op in s.operations],
+        effective_cycle_time=times[s.id], pct_of_takt=100 * times[s.id] / takt_time,
+        over_takt=times[s.id] > takt_time,
+    ) for s in (by_id[station.id] for station in stations)]
+    applicable = best != current
+    return LineBalanceProposal(
+        takt_time=takt_time, workstations=proposals, assignment=best, applicable=applicable,
+        balance_efficiency=100 * sum(times.values()) / (len(stations) * max(times.values())),
+        best_effort=any(ws.over_takt for ws in proposals),
+        message=("Planning estimate using the current slots. Run Simulation after applying to verify output."
+                 if applicable else "No compatible adjacent task move improves this line. The current assignment is shown."
+                 if serial else "This topology supports a planning diagnostic. Apply requires a single serial path."),
+    )

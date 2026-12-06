@@ -22,13 +22,8 @@ def plan_demand(layout: Layout, config: SimulationConfig, assignment: LineAssign
     facility = config.target_throughput or (3600 / config.takt_time if config.takt_time else 0)
     lines = {line.line_id: line.target_throughput if line.target_throughput is not None else
              (3600 / line.takt_time if line.takt_time else 0) for line in assignment.lines}
-    if layout.source_feed_mode == "original":
-        batch_rates = {s.id: s.arrival_rate or config.target_throughput or 1e6 for s in layout.sources}
-        raw_rates = {s.id: batch_rates[s.id] * s.batch_size for s in layout.sources}
-        for line in assignment.lines:
-            if line.target_throughput is None and line.takt_time is None:
-                lines[line.line_id] = facility
-        return DemandPlan(facility, lines, raw_rates, batch_rates)
+    original_mode = layout.source_feed_mode == "original"
+    original_batches = {s.id: s.arrival_rate or config.target_throughput or 1e6 for s in layout.sources}
     # Explicit line demand is independent of the facility goal. Any unassigned
     # portion of the facility goal is apportioned once, across unspecified lines.
     by_line = defaultdict(list)
@@ -56,7 +51,12 @@ def plan_demand(layout: Layout, config: SimulationConfig, assignment: LineAssign
         return quality
 
     yields = {source.id: route_yield(source.id) for source in layout.sources}
-    supplied = {line_id: sum(s.arrival_rate * yields[s.id] for s in sources)
+    def fixed_raw_rate(source):
+        if original_mode:
+            return original_batches[source.id] * source.batch_size
+        return source.arrival_rate
+
+    supplied = {line_id: sum(fixed_raw_rate(s) * yields[s.id] for s in sources)
                 for line_id, sources in by_line.items()}
     flexible = [line_id for line_id, sources in by_line.items() if any(s.arrival_rate == 0 for s in sources)]
     unspecified = [line.line_id for line in assignment.lines if line.line_id in by_line
@@ -70,6 +70,11 @@ def plan_demand(layout: Layout, config: SimulationConfig, assignment: LineAssign
     flexible_unspecified = [line_id for line_id in unspecified if line_id in flexible]
     for line_id in flexible_unspecified:
         lines[line_id] += residual / len(flexible_unspecified)
+
+    if original_mode:
+        # Legacy arrivals stay batch-based. Demand accounting still allocates
+        # the factory target once and preserves any explicit line targets.
+        return DemandPlan(facility, lines, {s.id: fixed_raw_rate(s) for s in layout.sources}, original_batches)
 
     feed_goals = dict(lines)
     if not flexible_unspecified:

@@ -285,7 +285,7 @@ function LineSection({
                     )}
                     {sm.station_name}
                     {sm.is_shared && (
-                      <span style={sharedBadgeStyle} title="This station serves more than one line.">Shared</span>
+                      <span style={sharedBadgeStyle} title="This station runs the same operation recipe for every line it serves.">Shared</span>
                     )}
                   </span>
                   <span style={{ fontSize: "0.66rem", fontWeight: 700, padding: "1px 7px", borderRadius: "10px", background: `${diag.color}22`, color: diag.color, border: `1px solid ${diag.color}66` }}>
@@ -422,8 +422,8 @@ function LineSection({
                 does not carry these fields, so it is skipped there). */}
             {scope.operators_needed != null && scope.operators_supplied != null && (
               <div style={metricRow}>
-                <span style={labelStyle}>Operators needed vs supplied <HelpIcon text="Operators this line needs, from its work content, versus its share of the supplied pool." /></span>
-                <span style={{ ...valueStyle, color: scope.operators_needed > scope.operators_supplied ? "#dc3545" : "#28a745" }}>
+                <span style={labelStyle}>Observed labor &amp; pool share <HelpIcon text="Average operators working on this line versus its estimated share of the facility pool. The pool is shared. This comparison is not a staffing requirement." /></span>
+                <span style={valueStyle}>
                   {scope.operators_needed.toFixed(1)} vs {scope.operators_supplied.toFixed(1)}
                 </span>
               </div>
@@ -431,18 +431,14 @@ function LineSection({
             {/* Per-pool operator detail is aggregate-only: PerLineResult does not
                 carry operators[], so this appears on the aggregate/single-line
                 path exactly as before and is skipped for per-line sections. */}
-            {operators?.map((op) => {
-              const under = op.required > op.supplied;
-              const over = op.overstaffed;
-              if (!under && !over) return null;
-              return (
-                <p key={op.pool_id} style={{ fontSize: "0.7rem", margin: "4px 0 0 0", lineHeight: 1.35, color: under ? "#ff8a94" : "#c9a6e0" }}>
-                  {under
-                    ? `Understaffed: needs ${op.required} operators but only ${op.supplied} supplied, so operations wait for a free worker and output is capped.`
-                    : `Overstaffed: ${op.supplied} supplied versus ${op.required} needed, so workers are idle part of the time.`}
-                </p>
-              );
-            })}
+            {operators?.map(op => (
+              <div key={op.pool_id} style={{ fontSize: "0.72rem", color: "#b0c8e0", margin: "4px 0" }}>
+                <div>Mean crew wait {op.avg_wait_time}s · Peak busy {op.peak_busy ?? "—"} · Pending at end {op.pending_requests ?? "—"}</div>
+                {op.required > op.supplied && <div style={{ color: "#ff8a94" }}>
+                  One operation needs {op.required} workers together. The shared pool has {op.supplied}.
+                </div>}
+              </div>
+            ))}
 
             {/* Per-station labor: which stations carry the labor and how busy
                 they are, so the owner can see where people are tight or idle.
@@ -459,7 +455,7 @@ function LineSection({
                 <div style={{ marginTop: "8px", borderTop: "1px solid rgba(45,90,142,0.3)", paddingTop: "6px" }}>
                   <div style={{ fontSize: "0.7rem", color: "#8ba3c0", marginBottom: "4px" }}>By station</div>
                   {mannedStations.map((s) => {
-                    const need = s.operations.reduce((a, o) => a + o.operators_required, 0);
+                    const need = s.operations.reduce((a, o) => Math.max(a, o.operators_required), 0);
                     const mannedOps = s.operations.filter((o) => o.operators_required > 0);
                     const neverRan = s.throughput === 0;
                     const busyColor = s.utilization > 90 ? "#dc3545" : s.utilization < 40 ? "#ffc107" : "#28a745";
@@ -469,20 +465,20 @@ function LineSection({
                           <span style={{ color: "#dbe6f2" }}>
                             {s.station_name}
                             {s.is_shared && (
-                              <span style={sharedBadgeStyle} title="This station serves more than one line.">Shared</span>
+                              <span style={sharedBadgeStyle} title="This station runs the same operation recipe for every line it serves.">Shared</span>
                             )}
                           </span>
                           {neverRan ? (
                             <span style={{ color: "#ff9aa2" }}>never ran</span>
                           ) : (
                             <span style={{ color: "#b0c8e0" }}>
-                              {need} {need === 1 ? "operator" : "operators"} · <span style={{ color: busyColor, fontWeight: 600 }}>{s.utilization.toFixed(0)}% busy</span>
+                              Largest crew {need} · <span style={{ color: busyColor, fontWeight: 600 }}>{s.utilization.toFixed(0)}% busy</span>
                             </span>
                           )}
                         </div>
                         <div style={{ fontSize: "0.64rem", color: "#8898c8" }}>
                           {neverRan
-                            ? "Processed 0 units. Check that this station is connected into the flow."
+                            ? "Processed 0 units in this run."
                             : mannedOps.map((o) => `${o.name} (${o.operators_required})`).join(" · ")}
                         </div>
                       </div>
@@ -513,7 +509,7 @@ function LineSection({
             <span style={valueStyle}>{((scope.throughput / 3600) * scope.avg_lead_time).toFixed(1)} units</span>
           </div>
           <div style={metricRow}>
-            <span style={labelStyle}>Value-Added Ratio <HelpIcon text="Share of lead time spent actually processing vs waiting/moving. Higher = less waste." /></span>
+            <span style={labelStyle}>Value-Added Ratio <HelpIcon text="Approximation using recorded processing time and completed-unit lead times. Scrap and unfinished work can bias this value." /></span>
             <span style={{ ...valueStyle, color: scope.value_added_ratio >= 60 ? "#28a745" : "#ffc107" }}>{scope.value_added_ratio}%</span>
           </div>
           <div style={metricRow}>
@@ -688,7 +684,7 @@ function WholeFactoryRollup({ result }: { result: SimulationResult }) {
           <span style={valueStyle}>{((result.throughput / 3600) * result.avg_lead_time).toFixed(1)} units</span>
         </div>
         <div style={metricRow}>
-          <span style={labelStyle}>Value-Added Ratio <HelpIcon text="Share of lead time spent processing vs waiting/moving, blended." /></span>
+          <span style={labelStyle}>Value-Added Ratio <HelpIcon text="Factory-wide approximation. Scrap and unfinished work can bias this value." /></span>
           <span style={{ ...valueStyle, color: result.value_added_ratio >= 60 ? "#28a745" : "#ffc107" }}>{result.value_added_ratio}%</span>
         </div>
         {result.total_operators > 0 && (

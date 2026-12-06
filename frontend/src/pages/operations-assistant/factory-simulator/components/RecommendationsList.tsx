@@ -81,11 +81,7 @@ export function RecommendationCard({ rec }: { rec: Recommendation }) {
         <span style={{ fontSize: "0.72rem", fontWeight: 700, padding: "1px 7px", borderRadius: "10px", background: meta.bg, color: meta.text }}>
           {problemLabel(rec.problem)}
         </span>
-        {rec.estimated_throughput_gain_pct > 0 && (
-          <span style={{ fontSize: "0.68rem", fontWeight: 700, color: "#28a745", whiteSpace: "nowrap", background: "rgba(40,167,69,0.14)", padding: "1px 7px", borderRadius: "10px" }}>
-            up to +{rec.estimated_throughput_gain_pct.toFixed(0)}%
-          </span>
-        )}
+
       </div>
       <div style={{ fontSize: "0.74rem", fontWeight: 600, color: "#fff", marginBottom: "2px" }}>{rec.element_name}</div>
       <p style={{ fontSize: "0.72rem", color: "#a8b8e8", margin: "0 0 4px 0", lineHeight: 1.35 }}>{rec.action}</p>
@@ -140,15 +136,12 @@ function SeverityGroupedRecommendations({ recommendations }: { recommendations: 
             </div>
 
             {Array.from(byProblem.entries()).map(([problem, recs]) => {
-              const sorted = [...recs].sort(
-                (a, b) => b.estimated_throughput_gain_pct - a.estimated_throughput_gain_pct
-              );
               return (
                 <div key={problem} style={{ marginBottom: "8px", paddingLeft: "6px" }}>
                   <div style={{ fontSize: "0.66rem", fontWeight: 600, color: "#8ba3c0", textTransform: "uppercase", letterSpacing: "0.04em", margin: "0 0 4px 0" }}>
                     {problemLabel(problem)}
                   </div>
-                  {sorted.map((rec, i) => (
+                  {recs.map((rec, i) => (
                     <RecommendationCard key={`${rec.element_id}-${i}`} rec={rec} />
                   ))}
                 </div>
@@ -173,6 +166,13 @@ export interface RecommendationsListProps {
  * problem type.
  */
 export function RecommendationsList({ result }: RecommendationsListProps) {
+  return <>
+    <p style={{ color: "#a8b8e8", fontSize: "0.74rem" }}>Diagnostic hypotheses from the current run. Use Auto-Optimize or rerun Simulation to test a change.</p>
+    <DiagnosticRecommendations result={result} />
+  </>;
+}
+
+function DiagnosticRecommendations({ result }: RecommendationsListProps) {
   const isMultiLine = (result.lines?.length ?? 0) >= 2;
 
   if (isMultiLine) {

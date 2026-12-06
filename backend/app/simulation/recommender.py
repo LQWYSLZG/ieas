@@ -4,7 +4,7 @@ Analyzes simulation results to produce ranked, actionable improvement suggestion
 
 This module is deliberately aligned with the frontend ResultsPanel diagnosis so
 that whenever the results view flags a problem (over-takt, blocked, starved,
-machine-down, understaffed, overstaffed, at-capacity, or a line ceiling below
+machine-down, unavailable crews, at-capacity, or a line ceiling below
 demand), the Optimize step produces at least one plain-language, shop-owner
 friendly recommendation for it. It also keeps the existing WIP/buffer,
 transport-waste, and line-imbalance recommendations so they co-exist.
@@ -22,7 +22,6 @@ from .models import (
     BufferMetrics,
     Layout,
     LineBalanceMetrics,
-    OperationMetrics,
     OperatorMetrics,
     PerLineResult,
     Recommendation,
@@ -39,7 +38,6 @@ STARVED_THRESHOLD = 15.0
 DOWN_THRESHOLD = 10.0
 DOWN_HIGH_THRESHOLD = 25.0
 AT_CAPACITY_THRESHOLD = 85.0
-OVERSTAFFED_UTIL_THRESHOLD = 50.0
 
 # Retained thresholds for the existing WIP / transport / balance rules.
 HIGH_WIP_THRESHOLD = 10.0
@@ -52,39 +50,6 @@ SCRAP_HIGH_THRESHOLD = 25.0     # severity high at/above this, else medium
 SETUP_RATIO_THRESHOLD = 0.5     # setup_impact >= this emits setup_waste (Req 5.4)
 
 
-def _pick_movable_operation(sm: StationMetrics) -> Optional[OperationMetrics]:
-    """Pick the operation to move off a station, or None when none is eligible.
-
-    Shared-station operations are excluded (Req 3.5). Among manual operations
-    (operators_required > 0) the slowest by avg_cycle_time is chosen; ties fall
-    to the first in the station's ordered operations list for determinism.
-    """
-    if sm.is_shared:
-        return None  # shared-station operations are excluded (Req 3.5)
-    eligible = [op for op in sm.operations if op.operators_required > 0]
-    if not eligible:
-        return None
-    max_ct = max(op.avg_cycle_time for op in eligible)
-    for op in sm.operations:               # ordered list => deterministic tie-break
-        if op.operators_required > 0 and op.avg_cycle_time == max_ct:
-            return op
-    return None
-
-
-def _least_loaded_same_line_station(
-    sm: StationMetrics, stations: list[StationMetrics]
-) -> Optional[StationMetrics]:
-    """Return the least-loaded other station on the same scope, or None.
-
-    Returns None for a single-station line (Req 3.4, 10.5). Otherwise the station
-    with the smallest (utilization, station_id) is chosen for determinism.
-    """
-    others = [s for s in stations if s.station_id != sm.station_id]
-    if not others:                          # single-station line (Req 3.4, 10.5)
-        return None
-    return min(others, key=lambda s: (s.utilization, s.station_id))
-
-
 def _diagnose(
     stations: list[StationMetrics],
     buffers: list[BufferMetrics],
@@ -93,17 +58,14 @@ def _diagnose(
     target_throughput: Optional[float],
     layout: Layout,
     takt: Optional[float],
-    operators_needed: Optional[float] = None,
-    operators_supplied: Optional[float] = None,
-    line_id: Optional[str] = None,
-    line_name: Optional[str] = None,
+    input_misses_demand: bool = False,
 ) -> list[Recommendation]:
     """Run the diagnosis against one scope (whole factory or a single line).
 
     Produces at least one actionable recommendation for each problem the results
     view would flag within this scope, then adds the WIP/buffer and line-balance
     recommendations for the scope's own stations/buffers/balance. Deduplicates by
-    (element_id, problem) and sorts by estimated throughput gain descending.
+    (element_id, problem) and sorts by severity.
 
     ``layout`` supplies static element definitions (station and buffer records);
     ``stations``, ``buffers``, ``operators``, ``line_balance``, ``target_throughput``,
@@ -126,8 +88,8 @@ def _diagnose(
         # OVER TAKT: the station can't keep pace with demand, the real bottleneck.
         if takt and ect > takt + OVER_TAKT_MARGIN:
             over_takt_flagged = True
-            overage = (ect - takt) / takt if takt > 0 else 0.0
-            gain = min(overage * 100.0, 40.0)
+
+
             recommendations.append(Recommendation(
                 element_id=sm.station_id,
                 element_name=name,
@@ -137,41 +99,7 @@ def _diagnose(
                        f"unit across the current slots is {ect:.0f}s, versus a {takt:.0f}s takt.",
                 description=f"At the full line rate, '{name}' would take {ect:.0f}s per unit "
                             f"across its current slots against a {takt:.0f}s takt.",
-                estimated_throughput_gain_pct=round(gain, 1),
             ))
-
-            # OPERATION MOVE: name the operation to shift off this over-takt station.
-            dest = _least_loaded_same_line_station(sm, stations)
-            if dest is not None:
-                move_gain = round(min(((ect - takt) / takt) * 100.0, 40.0), 1) if takt > 0 else 0.0
-                op = _pick_movable_operation(sm)
-                if op is not None:
-                    recommendations.append(Recommendation(
-                        element_id=sm.station_id,
-                        element_name=name,
-                        problem="operation_move",
-                        severity="high",
-                        action=f"Move operation {op.name} ({op.avg_cycle_time:.0f}s) off {name} to "
-                               f"{dest.station_name} on the same line to bring {name} to or below the "
-                               f"{takt:.0f}s takt.",
-                        description=f"{name} runs {ect:.0f}s against a {takt:.0f}s takt. Its slowest "
-                                    f"task is {op.name}. Shifting it to {dest.station_name} rebalances "
-                                    f"the line.",
-                        estimated_throughput_gain_pct=move_gain,
-                    ))
-                else:
-                    recommendations.append(Recommendation(
-                        element_id=sm.station_id,
-                        element_name=name,
-                        problem="operation_move",
-                        severity="medium",
-                        action=f"{name} is over takt but its work cannot be moved: its tasks are "
-                               f"automated or it is shared across lines. Add capacity or speed the "
-                               f"step instead.",
-                        description=f"{name} exceeds takt, and no eligible manual, single-line "
-                                    f"operation is available to shift, so a move is not proposed.",
-                        estimated_throughput_gain_pct=0.0,
-                    ))
 
         # BLOCKED: finishes work but can't hand it off.
         if sm.blocked_pct >= BLOCKED_THRESHOLD:
@@ -185,7 +113,6 @@ def _diagnose(
                        f"downstream station.",
                 description=f"'{name}' is blocked {sm.blocked_pct:.0f}% of the time. Completed units "
                             f"have nowhere to go because the next step is full or too slow.",
-                estimated_throughput_gain_pct=round(min(sm.blocked_pct * 0.4, 25.0), 1),
             ))
 
         # STARVED: waits for parts from upstream.
@@ -199,7 +126,6 @@ def _diagnose(
                        f"Speed up or unblock the upstream step.",
                 description=f"'{name}' sits starved {sm.starved_pct:.0f}% of the time. An upstream "
                             f"step can't feed it fast enough.",
-                estimated_throughput_gain_pct=round(min(sm.starved_pct * 0.4, 25.0), 1),
             ))
 
         # MACHINE DOWN: breakdown/repair time.
@@ -214,7 +140,6 @@ def _diagnose(
                        f"machine.",
                 description=f"'{name}' loses {sm.down_pct:.0f}% of its time to breakdowns and repair, "
                             f"cutting into everything it could otherwise produce.",
-                estimated_throughput_gain_pct=round(min(sm.down_pct * 0.4, 25.0), 1),
             ))
 
         # AT CAPACITY: high utilization, not already flagged over-takt.
@@ -228,21 +153,6 @@ def _diagnose(
                        f"work to keep the line stable.",
                 description=f"'{name}' is at {util:.0f}% utilization. It has almost no headroom, so any "
                             f"hiccup upstream or downstream will stall the line.",
-                estimated_throughput_gain_pct=round(min((util - AT_CAPACITY_THRESHOLD) * 0.5, 15.0), 1),
-            ))
-
-        # OVERSTAFFED: operators assigned but the station is barely busy.
-        if sm.overstaffed and util < OVERSTAFFED_UTIL_THRESHOLD:
-            recommendations.append(Recommendation(
-                element_id=sm.station_id,
-                element_name=name,
-                problem="overstaffed",
-                severity="low",
-                action=f"'{name}' has operators but is busy only {util:.0f}% of the time. Move an "
-                       f"operator to a busier station.",
-                description=f"'{name}' carries labor it doesn't need. It's idle {100 - util:.0f}% of "
-                            f"the time while operators stand ready.",
-                estimated_throughput_gain_pct=0.0,
             ))
 
         # DEFECT WASTE: the station scraps a meaningful fraction of its output.
@@ -257,7 +167,6 @@ def _diagnose(
                        f"Check fixtures, materials, and inspection at this step.",
                 description=f"{name} scraps {sm.scrap_pct:.1f} percent of what it makes, so real "
                             f"capacity and material are lost to defects.",
-                estimated_throughput_gain_pct=round(min(sm.scrap_pct * 0.4, 25.0), 1),
             ))
 
         # SETUP WASTE: a one-time setup that is large against the cycle time.
@@ -272,28 +181,8 @@ def _diagnose(
                 description=f"{name} carries {station.setup_time:.0f}s of setup, a ratio of "
                             f"{sm.setup_impact:.1f} against its cycle time. This reflects a one-time "
                             f"setup as modeled, not a recurring per-unit loss.",
-                estimated_throughput_gain_pct=round(min(sm.setup_impact * 5.0, 20.0), 1),
             ))
 
-    # Per-line labor: this line needs more operators than it is supplied.
-    if operators_needed is not None and operators_supplied is not None:
-        if operators_needed > operators_supplied:
-            _line_label = line_name or line_id or "Line"
-            recommendations.append(Recommendation(
-                element_id=f"line_labor:{line_id}",
-                element_name=_line_label,
-                problem="labor_constraint",
-                severity="high",
-                action=f"Add operators to line {_line_label}: it needs {operators_needed:.1f} "
-                       f"but only {operators_supplied:.1f} are supplied, so work waits for a "
-                       f"free worker.",
-                description=f"Line {_line_label} is short-handed: {operators_needed:.1f} operators "
-                            f"are needed but only {operators_supplied:.1f} are supplied, capping "
-                            f"output.",
-                estimated_throughput_gain_pct=round(min((operators_needed - operators_supplied) * 8.0, 30.0), 1),
-            ))
-
-    # Labor level: understaffed operator pools.
     for op in operators:
         if op.required > op.supplied:
             recommendations.append(Recommendation(
@@ -301,18 +190,23 @@ def _diagnose(
                 element_name=op.pool_name,
                 problem="labor_constraint",
                 severity="high",
-                action=f"Add operators: the line needs {op.required} but only {op.supplied} are "
-                       f"supplied, so work waits for a free worker.",
-                description=f"'{op.pool_name}' is short-handed: {op.required} operators are needed but "
-                            f"only {op.supplied} are supplied, capping output while operations queue for "
-                            f"labor.",
-                estimated_throughput_gain_pct=round(min((op.required - op.supplied) * 8.0, 30.0), 1),
+                action=f"Review crew size. One operation needs {op.required} workers together and the shared pool has {op.supplied}.",
+                description="That operation cannot start at the configured staffing level.",
+            ))
+        elif input_misses_demand and op.avg_wait_time > 0:
+            recommendations.append(Recommendation(
+                element_id=op.pool_id,
+                element_name=op.pool_name,
+                problem="labor_constraint",
+                severity="medium",
+                action=f"Investigate crew availability. Requests waited {op.avg_wait_time:g}s on average and output missed demand.",
+                description="Waiting was observed in the shared pool. Simulate a staffing change to measure its effect on good output.",
             ))
 
     # Only a mandatory serial route has a station-derived line-wide bound.
     ceiling = nominal_serial_rate(layout)
     if ceiling is not None and target_throughput and ceiling < target_throughput * 0.98:
-        gap_pct = (target_throughput - ceiling) / target_throughput * 100.0
+
         recommendations.append(Recommendation(
             element_id="line_ceiling",
             element_name="Line Ceiling",
@@ -322,7 +216,6 @@ def _diagnose(
                    f"below the {target_throughput:.0f}/hr target. Test task rebalancing or additional slots.",
             description="This nominal bound assumes current task assignments and parallel slots. "
                         "The simulation also accounts for labor, losses and flow.",
-            estimated_throughput_gain_pct=round(min(gap_pct, 40.0), 1),
         ))
 
     # Existing WIP / buffer recommendations.
@@ -340,7 +233,6 @@ def _diagnose(
                        f"slow or buffer too small.",
                 description=f"Buffer '{buf.name}' averages {bm.avg_level:.0f}/{buf.capacity} units. "
                             f"Overflowed {bm.overflow_count} times (causing upstream blocking).",
-                estimated_throughput_gain_pct=round(min(bm.overflow_count * 2, 20.0), 1),
             ))
 
     # Existing line imbalance recommendation.
@@ -356,42 +248,14 @@ def _diagnose(
                    f"slowest: {line_balance.slowest_station_cycle:.0f}s).",
             description=f"Line balance efficiency is {line_balance.balance_efficiency:.0f}%. "
                         f"Some stations are overloaded while others are idle.",
-            estimated_throughput_gain_pct=round((100 - line_balance.balance_efficiency) * 0.2, 1),
         ))
-
-        # OPERATION MOVE: name a concrete source station, operation, and destination.
-        # Guard: need at least two stations, a source with a movable op, and a dest.
-        if len(stations) >= 2:
-            source = None
-            source_op = None
-            for cand in sorted(stations, key=lambda s: (-s.effective_cycle_time, s.station_id)):
-                cand_op = _pick_movable_operation(cand)
-                if cand_op is not None and _least_loaded_same_line_station(cand, stations) is not None:
-                    source = cand
-                    source_op = cand_op
-                    break
-            if source is not None and source_op is not None:
-                dest = _least_loaded_same_line_station(source, stations)
-                recommendations.append(Recommendation(
-                    element_id=source.station_id,
-                    element_name=source.station_name,
-                    problem="operation_move",
-                    severity="high",
-                    action=f"Move operation {source_op.name} ({source_op.avg_cycle_time:.0f}s) off "
-                           f"{source.station_name} to {dest.station_name} on the same line to even "
-                           f"out the workload.",
-                    description=f"{source.station_name} is the most loaded station at "
-                                f"{source.effective_cycle_time:.0f}s. Shifting {source_op.name} to "
-                                f"{dest.station_name} rebalances the line.",
-                    estimated_throughput_gain_pct=round((100 - line_balance.balance_efficiency) * 0.2, 1),
-                ))
 
     return _dedupe_and_sort(recommendations)
 
 
 def _dedupe_and_sort(recommendations: list[Recommendation]) -> list[Recommendation]:
     """Deduplicate by (element_id, problem), keeping the first (higher priority as
-    emitted) entry, then sort by estimated gain (highest impact first)."""
+    emitted) entry, then sort by severity."""
     deduped: list[Recommendation] = []
     seen: set[tuple[str, str]] = set()
     for rec in recommendations:
@@ -401,7 +265,8 @@ def _dedupe_and_sort(recommendations: list[Recommendation]) -> list[Recommendati
         seen.add(key)
         deduped.append(rec)
 
-    deduped.sort(key=lambda r: r.estimated_throughput_gain_pct, reverse=True)
+    severity = {"high": 0, "medium": 1, "low": 2}
+    deduped.sort(key=lambda r: severity[r.severity])
     return deduped
 
 
@@ -430,10 +295,6 @@ def generate_line_recommendations(layout: Layout, per_line_result: PerLineResult
         target_throughput=per_line_result.target_throughput,
         layout=layout,
         takt=per_line_result.takt_time,
-        operators_needed=per_line_result.operators_needed,
-        operators_supplied=per_line_result.operators_supplied,
-        line_id=per_line_result.line_id,
-        line_name=per_line_result.line_name,
     )
 
 
@@ -443,7 +304,7 @@ def generate_recommendations(layout: Layout, result: SimulationResult) -> list[R
     Produces the whole-factory rollup: at least one actionable recommendation for
     each problem the results view would flag, plus the WIP/buffer, transport-waste,
     and line-balance recommendations. Deduplicates by (element_id, problem) and
-    sorts by estimated throughput gain descending.
+    sorts by severity.
 
     When ``result.lines`` is present, this also populates each
     ``result.lines[i].recommendations`` by running ``generate_line_recommendations``
@@ -460,6 +321,7 @@ def generate_recommendations(layout: Layout, result: SimulationResult) -> list[R
         target_throughput=result.target_throughput,
         layout=layout,
         takt=result.line_balance.takt_time,
+        input_misses_demand=bool(result.throughput_gap_pct) or any(line.throughput_gap_pct for line in result.lines),
     )
 
     # Transport / walking waste is a whole-factory concern, so it is appended to
@@ -476,7 +338,6 @@ def generate_recommendations(layout: Layout, result: SimulationResult) -> list[R
             description=f"Transport accounts for {result.transport.transport_waste_pct:.0f}% of total lead "
                         f"time. Total distance: {result.transport.total_distance:.0f}m, "
                         f"total transport time: {result.transport.total_transport_time:.0f}s.",
-            estimated_throughput_gain_pct=round(result.transport.transport_waste_pct * 0.3, 1),
         ))
         aggregate = _dedupe_and_sort(aggregate)
 

@@ -95,5 +95,6 @@ def test_legacy_balance_api_conserves_work_and_flags_an_oversized_operation():
     assert response.status_code == 200
     proposal = response.json()
     assert proposal["best_effort"]
-    assert sorted(op for items in proposal["assignment"].values() for op in items) == ["Pack", "Prepare"]
+    assert not proposal["applicable"]
+    assert sorted(op for row in proposal["workstations"] for op in row["operation_names"]) == ["Pack", "Prepare"]
     assert sum(s["effective_cycle_time"] for s in proposal["workstations"]) == 18

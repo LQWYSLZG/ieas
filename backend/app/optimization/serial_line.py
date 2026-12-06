@@ -14,6 +14,10 @@ class HardLimitError(ValueError):
         self.category = category
 
 
+class EmptyRecipeError(ValueError):
+    pass
+
+
 def ordered_stations(layout):
     if len(layout.sources) != 1 or len(layout.sinks) != 1 or not layout.stations:
         raise ValueError("Auto-Optimize requires one source, one sink and at least one workstation.")
@@ -38,6 +42,67 @@ def ordered_stations(layout):
         raise ValueError("Connect every material-flow element on a single source-to-sink path without cycles.")
     by_id = {s.id: s for s in layout.stations}
     return [by_id[key] for key in order if key in by_id]
+
+
+def task_destinations(layout, permitted, locks=()):
+    """Origin plus explicitly authorized destinations, intersected with locks."""
+    stations = {s.id: s for s in layout.stations}
+    tasks = {f"{s.id} {i}": (s, op) for s in layout.stations
+             for i, op in enumerate(s.operations)}
+    destinations = {key: {station.id} for key, (station, _) in tasks.items()}
+    explicit = {key: set(ids) for key, ids in permitted.items()}
+    for lock in locks:
+        # Choosing a different destination in Station Locks is also a direct
+        # authorization of that specific station, never of all other stations.
+        if lock.operation in tasks:
+            explicit.setdefault(lock.operation, set()).add(lock.station_id)
+    for key, ids in explicit.items():
+        if key not in tasks or not ids <= stations.keys():
+            raise ValueError("Operation compatibility references an unknown task or station.")
+        origin, operation = tasks[key]
+        for sid in ids - {origin.id}:
+            dest = stations[sid]
+            if not dest.operations or (operation.operators_required == 0 and origin.has_machine != dest.has_machine):
+                raise ValueError(f"{operation.name} [{key}] cannot move to {dest.name} [{sid}] with its current processing mode.")
+            destinations[key].add(sid)
+    for lock in locks:
+        if lock.operation in destinations:
+            destinations[lock.operation] &= {lock.station_id}
+    return destinations
+
+
+def current_assignment(layout):
+    return {s.id: [f"{s.id} {i}" for i in range(len(s.operations))] for s in layout.stations}
+
+
+def layout_with_assignment(layout, assignment):
+    operations = {f"{s.id} {i}": op for s in layout.stations for i, op in enumerate(s.operations)}
+    keys = [key for sequence in assignment.values() for key in sequence]
+    if set(assignment) != {s.id for s in layout.stations} or len(keys) != len(operations) or set(keys) != set(operations):
+        raise ValueError("Assignment must conserve each operation and identify every station.")
+    return layout.model_copy(update={"stations": [
+        s.model_copy(update={"operations": [operations[key] for key in assignment[s.id]]}) for s in layout.stations
+    ]})
+
+
+def boundary_assignments(layout, eligible):
+    """Move serial boundary operations while preserving route order and every recipe."""
+    stations = ordered_stations(layout)
+    original = current_assignment(layout)
+    # Move a contiguous suffix/prefix to its adjacent station. Flat-cycle-time
+    # stations are never treated as an empty list of transferable work.
+    for left, right in zip(stations, stations[1:]):
+        if not left.operations or not right.operations:
+            continue
+        for origin, dest, forward in ((left, right, True), (right, left, False)):
+            source, target = original[origin.id], original[dest.id]
+            for size in range(1, len(source)):
+                moved = source[-size:] if forward else source[:size]
+                if any(dest.id not in eligible[task] for task in moved):
+                    break
+                yield {**original,
+                       origin.id: source[:-size] if forward else source[size:],
+                       dest.id: moved + target if forward else target + moved}
 
 
 def make_instance(layout, constraints, config, *, planning_takt=None):
@@ -68,6 +133,9 @@ def make_instance(layout, constraints, config, *, planning_takt=None):
     if op_cap and pool > op_cap:
         raise HardLimitError("operator_cap", f"The fixed pool has {pool} operators, above the entered cap of {op_cap}.")
     cap = constraints.machine_cap or None
+    if not constraints.allow_add_machines:
+        total = sum(s.num_machines for s in stations)
+        cap = min(total, cap) if cap is not None else total
     if cap is not None and cap < len(stations):
         raise HardLimitError("machine_cap", f"The {len(stations)} existing stations each require a server. The machine cap is {cap}.")
     per_station = constraints.per_station_machine_limit
@@ -80,12 +148,14 @@ def make_instance(layout, constraints, config, *, planning_takt=None):
     data = []
     tasks = []
     rank = {s.id: k for k, s in enumerate(stations)}
+    allowed = task_destinations(layout, constraints.operation_eligibility, constraints.locks)
+    groups = constraints.machine_relocation_groups
     for k, station in enumerate(stations):
         availability = station.reliability / 100
         # Sufficient finite solver bound: even assigning all work here cannot
         # require another server. Existing user-specified limits still bind.
         maximum = max(1, math.ceil(work / (util * availability * takt)))
-        if not constraints.allow_add_machines:
+        if not constraints.allow_add_machines and station.id not in groups:
             maximum = min(maximum, station.num_machines)
         if per_station is not None:
             maximum = min(maximum, per_station)
@@ -93,7 +163,7 @@ def make_instance(layout, constraints, config, *, planning_takt=None):
             maximum = min(maximum, cap)
         data.append(dict(id=station.id, availability=availability, min=1, max=maximum, current=station.num_machines))
         for index, op in enumerate(station.operations):
-            tasks.append(dict(id=f"{station.id} {index}", seconds=op.cycle_time, origin=k, eligible=list(range(len(stations)))))
+            tasks.append(dict(id=f"{station.id} {index}", seconds=op.cycle_time, origin=k, eligible=sorted(rank[sid] for sid in allowed[f"{station.id} {index}"])))
     lookup = {t["id"]: t for t in tasks}
     locked = {}
     for lock in constraints.locks:
@@ -129,12 +199,14 @@ def make_instance(layout, constraints, config, *, planning_takt=None):
 def translate(layout: Layout, instance, assignment, machines):
     if not study_solver.verify_solution(instance, assignment, machines):
         raise ValueError("The solver proposal failed independent assignment or machine-capacity verification.")
-    proposal = layout.model_copy(deep=True)
-    ordered = ordered_stations(proposal)
-    operations = {f"{s.id} {i}": op for s in ordered for i, op in enumerate(s.operations)}
-    for station, count in zip(ordered, machines):
-        station.operations = []
-        station.num_machines = count
+    ordered = ordered_stations(layout)
+    assigned = {s.id: [] for s in ordered}
     for task in study_solver.topological_order(instance):
-        ordered[assignment[task]].operations.append(operations[task])
-    return proposal
+        assigned[ordered[assignment[task]].id].append(task)
+    if any(not recipe for recipe in assigned.values()):
+        raise EmptyRecipeError("A station left without operations would execute a fallback cycle.")
+    proposal = layout_with_assignment(layout, assigned)
+    counts = dict(zip((s.id for s in ordered), machines))
+    return proposal.model_copy(update={"stations": [
+        s.model_copy(update={"num_machines": counts[s.id]}) for s in proposal.stations
+    ]})

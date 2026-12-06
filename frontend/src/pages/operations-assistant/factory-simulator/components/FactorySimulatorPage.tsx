@@ -169,6 +169,8 @@ type WorkflowStage = "Setup" | "Simulate" | "Optimize";
 
 const STAGES: WorkflowStage[] = ["Setup", "Simulate", "Optimize"];
 
+const replayByLayout = new WeakMap<Layout, { key: string; seed: number }>();
+
 function FactorySimulatorContent() {
   const { layout, dispatch } = useLayout();
   // Line Settings state - user inputs
@@ -201,6 +203,7 @@ function FactorySimulatorContent() {
   // the failure/re-enable handling on top of this state.
   const [optimizeState, setOptimizeState] = useState<OptimizeState>("idle");
   const scenarioKey = runKey.join(":");
+  const replay = replayByLayout.get(layout);
   const optimizationRequest = useRef(0);
   const proposalSource = useRef<{ layout: Layout; scenarioKey: string } | null>(null);
   const [optimizeResponse, setOptimizeResponse] = useState<OptimizeResponse | null>(null);
@@ -323,7 +326,10 @@ function FactorySimulatorContent() {
         "POST",
         "/operations-assistant/simulator/run",
         {
-          body: { layout, config: simulationConfig },
+          body: { layout, config: {
+            ...simulationConfig,
+            ...(replay?.key === scenarioKey ? { seed: replay.seed } : {}),
+          } },
           // Long timeout so the first run after a Render free-tier cold start
           // (about 50 to 60 seconds to wake) does not abort as a false network error.
           timeout: 90_000,
@@ -421,7 +427,10 @@ function FactorySimulatorContent() {
         "POST",
         "/operations-assistant/simulator/optimize",
         {
-          body: { layout, constraints, config: simulationConfig },
+          body: { layout, constraints, config: {
+            ...simulationConfig,
+            ...(simulationResult?.random_seed != null ? { seed: simulationResult.random_seed } : {}),
+          } },
           // The backend has a 30-second solver budget plus two simulation screens.
           timeout: 60_000,
         }
@@ -516,7 +525,13 @@ function FactorySimulatorContent() {
       return;
     }
     const proposed = optimizeResponse.proposed_layout;
-    const applied = applyOptimizeProposal(layout, proposed, dispatch);
+    const reviewedSeed = optimizeResponse.after_metrics.random_seed;
+    const applied = applyOptimizeProposal(layout, proposed, action => {
+      if (action.type === "APPLY_OPTIMIZATION" && reviewedSeed != null) {
+        replayByLayout.set(action.layout, { key: scenarioKey, seed: reviewedSeed });
+      }
+      dispatch(action);
+    });
     if (!applied) {
       setOptimizeError(
         "The proposal could not be applied, so your layout is unchanged. Please try again.",
@@ -630,10 +645,16 @@ function FactorySimulatorContent() {
               <select id="factory-source-feed" value={layout.source_feed_mode ?? "demand"}
                 onChange={(e) => dispatch({ type: "SET_SOURCE_FEED_MODE", mode: e.target.value === "original" ? "original" : "demand" })}
                 style={{ width: "100%", padding: "5px 8px", background: "#1a2a3a", border: "1px solid #2d5a8e", borderRadius: "4px", color: "#fff", fontSize: "0.8rem" }}>
-                <option value="original">Original Source Rates</option>
-                <option value="demand">Finished-Unit Demand</option>
+                <option value="original">Original Source Rates (batches/hr)</option>
+                <option value="demand">Finished-Unit Demand (raw override units/hr)</option>
               </select>
             </div>
+
+            {layout.applied_operator_count != null && (
+              <p style={{ color: "#a8b8e8", fontSize: "0.73rem", margin: "8px 0 0" }}>
+                Simulated Workforce {layout.applied_operator_count} <HelpIcon text="Auto-Optimize applied this shared workforce total. Editing a drawn operator pool restores the total from the pools on the layout." />
+              </p>
+            )}
 
             {/* Calculated metrics */}
             <div style={{ marginTop: "10px", padding: "8px", background: "rgba(45, 90, 142, 0.15)", borderRadius: "6px", border: "1px solid rgba(45, 90, 142, 0.3)" }}>

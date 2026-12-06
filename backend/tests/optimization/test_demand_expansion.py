@@ -39,7 +39,7 @@ def examples():
         "sufficient": (build([station("prep",2,ops=[operation("Process",25,0)])], one, sources=bare,workers=1), {}),
         "rebalance": (build([station("prep",1,ops=[operation("Dose",24,0), operation("Fill",12,0), operation("Seal",13,0)]),
                              station("pack",1,ops=[operation("Pack",21,0)])], path, sources=bare, workers=1),
-                      {"allow_add_machines":False, "locks":[]}),
+                      {"allow_add_machines":False, "locks":[], "operation_eligibility":{"prep 2":["pack"]}}),
         "workers": (build([station("prep",1,equipped=False,ops=[operation("Prepare",27,1)]),
                            station("pack",1,equipped=False,ops=[operation("Pack",27,1)])], path, sources=bare,workers=1), {}),
         "machines": (build([station("prep",1,ops=[operation("Process",50,0)])],one,sources=bare,workers=1), {}),

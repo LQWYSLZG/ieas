@@ -15,7 +15,7 @@ export interface RecommendationsPanelProps {
  */
 export function sortByImpact(recommendations: Recommendation[]): Recommendation[] {
   return [...recommendations].sort(
-    (a, b) => b.estimated_throughput_gain_pct - a.estimated_throughput_gain_pct
+    (a, b) => (b.estimated_throughput_gain_pct ?? 0) - (a.estimated_throughput_gain_pct ?? 0)
   );
 }
 
@@ -32,6 +32,7 @@ export function RecommendationsPanel({ recommendations, onApply: _onApply }: Rec
 
   return (
     <div className="recommendations-panel">
+      <p>Diagnostic hypotheses. Simulate a change to measure its effect.</p>
       <ul className="recommendations-list" style={{ listStyle: "none", padding: 0, margin: 0 }}>
         {recommendations.map((rec, index) => (
           <li
@@ -61,9 +62,6 @@ export function RecommendationsPanel({ recommendations, onApply: _onApply }: Rec
             <p style={{ fontSize: "0.78rem", color: "#a8b8e8", margin: "4px 0", lineHeight: 1.4 }}>
               {rec.action}
             </p>
-            <span style={{ fontSize: "0.72rem", color: "#28a745" }}>
-              +{rec.estimated_throughput_gain_pct.toFixed(1)}% est. improvement
-            </span>
           </li>
         ))}
       </ul>

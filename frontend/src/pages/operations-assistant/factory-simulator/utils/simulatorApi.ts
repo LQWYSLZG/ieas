@@ -6,6 +6,7 @@ import { apiRequest } from '../../../../lib/apiClient';
 import type {
   Layout,
   LineBalanceProposal,
+  OptimizeConstraints,
   SimulationConfig,
   SimulationResult,
   TimeStudyImportResult,
@@ -96,11 +97,14 @@ export async function importTimeStudy(
  */
 export async function balanceLine(
   layout: Layout,
-  taktTime: number
+  taktTime: number,
+  eligibility?: OptimizeConstraints["operation_eligibility"],
+  locks?: OptimizeConstraints["locks"],
+  precedence?: OptimizeConstraints["precedence"],
 ): Promise<LineBalanceProposal> {
   return apiRequest<LineBalanceProposal>(
     'POST',
     '/operations-assistant/simulator/balance',
-    { body: { layout, takt_time: taktTime }, timeout: COLD_START_TIMEOUT_MS }
+    { body: { layout, takt_time: taktTime, operation_eligibility: eligibility, locks, precedence }, timeout: COLD_START_TIMEOUT_MS }
   );
 }

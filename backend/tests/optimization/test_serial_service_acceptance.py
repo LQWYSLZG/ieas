@@ -47,7 +47,7 @@ def ops(layout):
 def test_real_route_balances_conserves_and_preserves_review_only():
     # Three locked operations leave just Seal eligible to move.
     locks = [{"operation": k, "station_id": k.split()[0]} for k in ORDER if k != "fill 2"]
-    payload = request(machine_cap=2, locks=locks)
+    payload = request(machine_cap=2, locks=locks, operation_eligibility={"fill 2": ["pack"]})
     payload["layout"]["floor_plan"] = {"filename": "synthetic.png", "data_url": None}
     original = Layout.model_validate(payload["layout"])
     frozen = original.model_dump(mode="json")
@@ -162,6 +162,6 @@ def test_verified_timeout_keeps_uncertified_gap(monkeypatch, gap):
         "status": "feasible_timeout", "machines": [1,1],
         "assignment": {"fill 0":0, "fill 1":0, "fill 2":1, "pack 0":1}, "gap_pct":gap,
     })
-    result = post(request(locks=[]))
+    result = post(request(locks=[], operation_eligibility={"fill 2": ["pack"]}))
     assert result["status"] == "feasible_timeout" and result["optimality_gap_pct"] == gap
     assert result["proposed_layout"] is not None

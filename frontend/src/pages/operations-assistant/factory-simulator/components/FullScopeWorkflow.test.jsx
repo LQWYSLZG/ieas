@@ -113,6 +113,7 @@ describe.skipIf(!api || !fixturePath)("real simulator optimization workflow", ()
       if (id === "A") {
         const seal = screen.getByRole("row", { name: /Seal Filling/ });
         fireEvent.click(within(seal).getByRole("button", { name: "Free to move" }));
+        fireEvent.change(within(seal).getByLabelText("Compatible destination for Seal"), { target: { value: "pack" } });
       }
       if (id === "L") {
         fireEvent.change(screen.getByLabelText(/Healthy utilization ceiling/i), { target: { value: "95" } });
@@ -132,6 +133,7 @@ describe.skipIf(!api || !fixturePath)("real simulator optimization workflow", ()
         if (id === "rebalance") {
           const seal = screen.getByRole("row", { name: /Seal Prep/ });
           fireEvent.click(within(seal).getByRole("button", { name: "Free to move" }));
+        fireEvent.change(within(seal).getByLabelText("Compatible destination for Seal"), { target: { value: "pack" } });
         }
         if ("machine_cap" in demandCase.constraints || "operator_cap" in demandCase.constraints) {
           fireEvent.click(screen.getByRole("checkbox", { name: /Set facility limits/i }));
@@ -176,7 +178,7 @@ describe.skipIf(!api || !fixturePath)("real simulator optimization workflow", ()
       expect(runs).toHaveLength(baseline);
       expect(request.layout.sources).toEqual(runs[baseline - 1].request.layout.sources);
       if (demandCase) {
-        expect(request.config).toEqual(runs[baseline - 1].request.config);
+        expect(request.config).toEqual({ ...runs[baseline - 1].request.config, seed: runs[baseline - 1].result.random_seed });
         expect(result.before_metrics.throughput).toBe(runs[baseline - 1].result.throughput);
         expect(screen.getByText(/Good Output At This Demand/i)).toBeVisible();
         const outcome = result.demand_checks[0].attainment;
@@ -207,6 +209,9 @@ describe.skipIf(!api || !fixturePath)("real simulator optimization workflow", ()
       expect(replay.result.total_operators).toBe(proposal.applied_operator_count);
       expect(replay.request.layout.stations.map(s => s.num_machines)).toEqual(proposal.stations.map(s => s.num_machines));
       expect(replay.request.layout.connections).toEqual(runs[0].request.layout.connections);
+      expect(replay.request.layout.stations.map(s => s.operations)).toEqual(proposal.stations.map(s => s.operations));
+      expect(replay.request.config.seed).toBe(optimizations.at(-1).result.after_metrics.random_seed);
+      expect(replay.result.wip_total).toBe(optimizations.at(-1).result.after_metrics.wip_total);
       expect(replay.result.throughput).toBe(result.after_metrics.throughput);
       expect(replay.result.lines?.map(l => l.throughput)).toEqual(result.after_metrics.lines?.map(l => l.throughput));
       if (fixedShortfall) {

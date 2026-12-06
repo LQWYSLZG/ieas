@@ -1,3 +1,4 @@
+import { applyBalanceAssignment } from "../utils/applyOptimize";
 /**
  * LayoutContext: State management for the Factory Floor Simulator.
  *
@@ -8,7 +9,7 @@
 import React, { createContext, useContext, useReducer, useRef, useSyncExternalStore } from "react";
 import { manufacturingImportId, workspace } from "../../../../platform/workspace/store";
 import { clearToolSettings } from "../../../../platform/workspace/tool-settings";
-import type { Layout, LayoutAction, Operation, Scenario } from "../types";
+import type { Layout, LayoutAction, Scenario } from "../types";
 
 const MAX_SCENARIOS = 10;
 
@@ -250,49 +251,9 @@ function layoutReducer(state: LayoutState, action: LayoutAction): LayoutState {
     }
 
     case "APPLY_BALANCE": {
-      // Apply a Line_Balancer proposal (Req 16.6). The assignment maps a
-      // Workstation NAME to an ordered list of Operation names. Rebuild each
-      // affected station's operations to match, conserving Operation objects by
-      // matching name against the current pool gathered across all stations.
-      const { assignment } = action;
-
-      // Build a pool of available Operation objects keyed by name. Duplicate
-      // names are queued so repeated names are consumed in order.
-      const pool = new Map<string, Operation[]>();
-      for (const s of layout.stations) {
-        for (const op of s.operations) {
-          const bucket = pool.get(op.name);
-          if (bucket) bucket.push(op);
-          else pool.set(op.name, [op]);
-        }
-      }
-
-      const takeFromPool = (name: string): Operation | undefined => {
-        const bucket = pool.get(name);
-        if (bucket && bucket.length > 0) return bucket.shift();
-        return undefined;
-      };
-
-      return {
-        ...state,
-        layout: {
-          ...layout,
-          stations: layout.stations.map((s) => {
-            // Stations not present in the assignment keep their operations.
-            if (!Object.prototype.hasOwnProperty.call(assignment, s.name)) {
-              return s;
-            }
-            const names = assignment[s.name] ?? [];
-            const operations: Operation[] = [];
-            for (const name of names) {
-              const op = takeFromPool(name);
-              // Skip gracefully when an assigned name isn't in the pool.
-              if (op) operations.push(op);
-            }
-            return { ...s, operations };
-          }),
-        },
-      };
+      if (layout !== action.expectedLayout) return state;
+      const balanced = applyBalanceAssignment(layout, action.assignment);
+      return balanced ? { ...state, layout: balanced } : state;
     }
 
     case "IMPORT_TIME_STUDY": {

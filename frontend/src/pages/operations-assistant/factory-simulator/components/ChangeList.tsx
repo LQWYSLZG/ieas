@@ -126,6 +126,7 @@ function ChangeRow({ item, color }: { item: ChangeListItem; color: string }) {
       }}
     >
       {headline}
+      {headline !== item.description && <div style={{ fontSize: "0.77rem", color: "#a8b8d3" }}>{item.description}</div>}
     </li>
   );
 }
