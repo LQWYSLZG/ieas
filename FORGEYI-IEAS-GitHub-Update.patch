@@ -1,0 +1,3000 @@
+diff --git a/backend/app/optimization/resource_search.py b/backend/app/optimization/resource_search.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..883984781036e1ea37c4c59d81416f800e8722e5
+--- /dev/null
++++ b/backend/app/optimization/resource_search.py
+@@ -0,0 +1,459 @@
++"""Simulation-verified resource recommendations for the existing factory network."""
++from collections import defaultdict
++from dataclasses import replace
++from itertools import combinations_with_replacement
++from time import monotonic
++
++from pulp import PulpSolverError
++
++from ..simulation.demand import plan_demand
++from ..simulation.models import DemandCheck
++from ..simulation.engine import (
++    SimulationBudgetExceeded,
++    _resolve_operator_capacity,
++    run_simulation,
++)
++from ..simulation.lines import resolve_lines
++from . import serial_line, study_solver
++from .model_builder import ChangeListItem, build_change_list
++
++SEEDS = (12345, 17291, 24107)
++CANDIDATE_LIMIT = 64
++MAX_SLOT_INCREASE = 16
++MAX_WORKER_INCREASE = 32
++INTERACTIVE_SECONDS = 45
++KEEP = 0.995
++
++
++def station_order(layout, constraints, serial):
++    """Validate task rules and return per-station operation lists for fixed routing."""
++    owner = {f"{s.id} {i}": (s.id, i)
++             for s in layout.stations for i in range(max(1, len(s.operations)))}
++    locks = {}
++    for lock in constraints.locks:
++        if lock.operation not in owner or lock.station_id not in {s.id for s in layout.stations}:
++            raise ValueError("A station lock references an unknown operation or workstation.")
++        if locks.setdefault(lock.operation, lock.station_id) != lock.station_id:
++            raise ValueError(f"Conflicting station locks for {lock.operation}.")
++    arcs = [(rule.before, rule.after) for rule in constraints.precedence]
++    order = study_solver.topological_order({
++        "tasks": [{"id": task} for task in owner], "precedences": arcs,
++    })
++    stations = {s.id: s for s in layout.stations}
++    predecessors = defaultdict(set)
++    for edge in layout.connections:
++        predecessors[edge.target_id].add(edge.source_id)
++    membership = resolve_lines(layout).element_lines
++
++    def guaranteed_before(before, after):
++        # Prove dominance only. Cross-branch ordering would need an explicit join
++        # synchronization model for operation precedence, so does not pass here.
++        if not set(membership.get(after, ())) <= set(membership.get(before, ())):
++            return False
++        pending = [after]
++        visited = {before}
++        while pending:
++            node = pending.pop()
++            if node in visited:
++                continue
++            visited.add(node)
++            if not predecessors[node]:
++                return False
++            pending.extend(predecessors[node])
++        return True
++
++    fixed_feasible = all(owner[task][0] == dest for task, dest in locks.items())
++    for before, after in arcs:
++        a, b = owner[before][0], owner[after][0]
++        if a != b and not guaranteed_before(a, b):
++            if not serial:
++                raise ValueError(f"Cannot guarantee {stations[a].name} before {stations[b].name} on this route.")
++            fixed_feasible = False
++    reordered = defaultdict(list)
++    for task in order:
++        sid, index = owner[task]
++        if stations[sid].operations:
++            reordered[sid].append(stations[sid].operations[index])
++    return fixed_feasible, layout.model_copy(update={
++        "stations": [s.model_copy(update={"operations": reordered[s.id]}) for s in layout.stations]
++    })
++
++
++def rates(result):
++    return {None: result.throughput, **{line.line_id: line.throughput for line in result.lines}}
++
++
++def gap(result, targets, resolution):
++    output = rates(result)
++    return sum(max(0, target - min(resolution, target * 0.01) - output.get(key, 0)) / target
++               for key, target in targets.items() if target > 0)
++
++
++def keeps_service(before, after, targets, resolution):
++    old, new = rates(before), rates(after)
++    for key, rate in old.items():
++        target = targets.get(key, 0)
++        needed = target - min(resolution, target * 0.01)
++        if new.get(key, 0) + 1e-8 < max(rate * KEEP, needed if rate >= needed else 0):
++            return False
++    return True
++
++
++def expansion_trials(start, pool, slot_limits, worker_limit, station_priority, needs_labor):
++    """Offer small coordinated upgrades first, then wider bounded jumps."""
++    axes = [i for i in station_priority if slot_limits[i] > start[i]]
++    if needs_labor and worker_limit > pool:
++        axes.insert(0, len(start))
++    upper = (*slot_limits, worker_limit)
++    original = (*start, pool)
++
++    for size in (1, 2):
++        for choices in combinations_with_replacement(axes, size):
++            vector = list(original)
++            for axis in choices:
++                vector[axis] += 1
++            if all(n <= bound for n, bound in zip(vector, upper)):
++                yield tuple(vector[:-1]), vector[-1]
++
++    for step in (2, 4, 8, 16, 32):
++        grown = tuple(min(n + step, bound) for n, bound in zip(start, slot_limits))
++        workers = min(pool + step, worker_limit) if needs_labor else pool
++        yield start, workers
++        yield grown, pool
++        yield grown, workers
++        for i in station_priority:
++            if grown[i] > start[i]:
++                one = (*start[:i], grown[i], *start[i + 1:])
++                yield one, workers
++                yield one, pool
++
++
++def resource_changes(layout, proposal, before_p, after_p):
++    changes = []
++    for item in build_change_list(layout, proposal):
++        if item.kind == "operator_delta":
++            continue
++        s = next(s for s in layout.stations if s.id == item.station_id)
++        if item.kind == "machine_delta" and not s.has_machine:
++            item = replace(item, kind="slot_delta", description=f"{s.name}: {item.delta:+d} manual processing slots")
++        changes.append(item)
++    for old, new in zip(layout.stations, proposal.stations):
++        if old.operations != new.operations and sorted(repr(o) for o in old.operations) == sorted(repr(o) for o in new.operations):
++            changes.append(ChangeListItem("sequence_change", old.id, old.name, f"Reorder operations at {old.name}"))
++    if before_p != after_p:
++        changes.append(ChangeListItem("operator_delta", "facility-workforce", "Shared workforce",
++                                      f"Shared workforce: {before_p} to {after_p}", delta=after_p - before_p))
++    return changes
++
++
++def optimize_resources(layout, constraints, config, result_type):
++    deadline = monotonic() + INTERACTIVE_SECONDS
++    try:
++        serial_line.ordered_stations(layout)
++        assignment = resolve_lines(layout)
++        strong = (len(assignment.lines) == 1 and not any(assignment.shared.values()) and
++                  all(s.has_machine and s.operations and not any(o.operators_required for o in s.operations)
++                      for s in layout.stations))
++    except ValueError:
++        strong = False
++    try:
++        fixed_feasible, fixed = station_order(layout, constraints, strong)
++    except ValueError as error:
++        return result_type(status="validation_failed", message=str(error))
++    if not fixed_feasible and not strong:
++        return result_type(status="infeasible", binding_category="locks",
++                           message="An interstation lock requires a task move. This network supports resource changes and same-station ordering only.")
++
++    assignment = resolve_lines(layout)
++    demand = plan_demand(layout, config, assignment)
++    observed = {None: demand.facility, **demand.lines}
++    scope_names = {None: "Factory", **{line.line_id: line.name for line in assignment.lines}}
++    if not any(observed.values()) and not any(s.arrival_rate > 0 for s in layout.sources):
++        return result_type(status="validation_failed", message="Enter a throughput target, takt time, or source arrival rate to evaluate this layout.")
++    physical = tuple(s.has_machine for s in layout.stations)
++    current = tuple(s.num_machines for s in layout.stations)
++    start_workers = _resolve_operator_capacity(layout, config)
++    requirements = [o.operators_required for s in layout.stations
++                    for o in (s.operations or [s])]
++    worker_min = max(requirements, default=0)
++    operator_cap = constraints.operator_cap or None
++    machine_cap = constraints.machine_cap or None
++    station_cap = constraints.per_station_machine_limit
++    def simulate(candidate, seed):
++        return run_simulation(candidate, config.model_copy(update={"seed": seed, "operator_count": None}),
++                              deadline=deadline, demand=demand)
++
++    original = layout.model_copy(update={"applied_operator_count": start_workers})
++    try:
++        before = tuple(simulate(original, seed) for seed in SEEDS)
++    except SimulationBudgetExceeded as error:
++        return result_type(status="no_feasible_timeout", message=str(error))
++
++    # A fixed run can only count whole completions. Allow at most one unit of
++    # sampling resolution plus the reporting roundoff, capped at 1% of target.
++    resolution = 3600 / (config.duration_seconds - config.warmup_seconds) + 0.05
++
++    def shortfall(results):
++        return sum(gap(result, observed, resolution) for result in results) / len(results)
++
++    def checks(after=None):
++        samples = after or before
++        current = rates(before[0])
++        proposed = rates(after[0]) if after else {}
++        assessments = []
++        for key, target in observed.items():
++            if target <= 0:
++                continue
++            shortfall = max(0.0, target - min(rates(sample).get(key, 0) for sample in samples))
++            status = ("met" if shortfall <= 1e-8 else
++                      "within_sample_resolution" if shortfall <= min(resolution, target * 0.01) else "shortfall")
++            assessments.append(DemandCheck(
++                scope=scope_names[key], target_units_per_hour=target,
++                current_units_per_hour=current.get(key, 0),
++                proposed_units_per_hour=proposed.get(key, 0) if after else None,
++                max_shortfall_units_per_hour=shortfall, attainment=status,
++            ))
++        return assessments
++
++    if operator_cap is not None and operator_cap < worker_min:
++        return result_type(status="infeasible", binding_category="operator_cap",
++                           before_metrics=before[0], demand_checks=checks(), paired_runs=len(before),
++                           message=f"An operation needs {worker_min} concurrent operators. The facility cap is {operator_cap}.")
++    if (machine_cap is not None and machine_cap < sum(physical)) or (station_cap == 0 and any(physical)):
++        return result_type(status="infeasible", binding_category="machine_cap",
++                           before_metrics=before[0], demand_checks=checks(), paired_runs=len(before),
++                           message=f"The {sum(physical)} equipped workstations each require at least one machine.")
++
++    baseline_gap = shortfall(before)
++    # Observed busy shares use actual dynamic visits and include uptime in the
++    # denominator. Avoid tightening an unchanged over-ceiling bottleneck.
++    def healthy(previous, candidate):
++        by_id = {s.station_id: s for s in previous.stations}
++        for s in candidate.stations:
++            old = by_id[s.station_id]
++            ceiling = constraints.utilization_ceiling * max(0, 100 - s.down_pct)
++            original_ceiling = constraints.utilization_ceiling * max(0, 100 - old.down_pct)
++            if s.utilization - ceiling > max(0, old.utilization - original_ceiling) + 0.15:
++                return False
++        return True
++
++    def allowed(counts, workers):
++        return ((operator_cap is None or workers <= operator_cap) and workers >= worker_min and
++                (machine_cap is None or sum(n for n, equipped in zip(counts, physical) if equipped) <= machine_cap) and
++                all(n >= 1 and (not equipped or (
++                    (station_cap is None or n <= station_cap) and
++                    (constraints.allow_add_machines or n <= old)
++                )) for n, old, equipped in zip(counts, current, physical)))
++
++    def cost(counts, workers):
++        return round(constraints.operator_weight * workers + constraints.machine_weight *
++                     sum(n for n, equipped in zip(counts, physical) if equipped), 10)
++
++    baseline_cost = cost(current, start_workers)
++    baseline_valid = allowed(current, start_workers)
++    slot_limits = tuple(
++        min(n + MAX_SLOT_INCREASE if constraints.allow_add_machines else n,
++            station_cap if station_cap is not None else n + MAX_SLOT_INCREASE,
++            machine_cap if machine_cap is not None else n + MAX_SLOT_INCREASE)
++        if equipped else n + MAX_SLOT_INCREASE for n, equipped in zip(current, physical)
++    )
++    worker_limit = min(operator_cap, max(worker_min, start_workers) + MAX_WORKER_INCREASE) if operator_cap is not None else max(worker_min, start_workers) + MAX_WORKER_INCREASE
++    winner = None
++    evaluated = set()
++    search_stopped = False
++    serial_status = None
++    candidates = 0
++
++    def consider(template, counts, workers, proof=None):
++        nonlocal winner, candidates
++        if (workers > worker_limit or any(n > limit for n, limit in zip(counts, slot_limits)) or
++                not allowed(counts, workers)):
++            return False
++        orders = tuple(tuple(repr(o) for o in s.operations) for s in template.stations)
++        key = counts, workers, orders
++        if key in evaluated:
++            return False
++        if candidates >= CANDIDATE_LIMIT or monotonic() >= deadline:
++            raise SimulationBudgetExceeded("The candidate search reached its interactive limit.")
++        evaluated.add(key)
++        candidates += 1
++        proposal = template.model_copy(update={"applied_operator_count": workers, "stations": [
++            station.model_copy(update={"num_machines": n}) for station, n in zip(template.stations, counts)]})
++        samples = []
++        within_headroom = True
++        for prior, seed in zip(before, SEEDS):
++            candidate = simulate(proposal, seed)
++            if not keeps_service(prior, candidate, observed, resolution):
++                return False
++            within_headroom &= healthy(prior, candidate)
++            samples.append(candidate)
++        if not any(s.throughput > 0 for s in samples):
++            return False
++        gap_score = shortfall(samples)
++        # A capped, short-of-demand run can still demonstrate a useful
++        # improvement, even if a bottleneck remains saturated. Surface that
++        # residual headroom explicitly. Savings and target plans keep the
++        # utilization protection.
++        if not within_headroom and not (baseline_gap > 0 and 0 < gap_score < baseline_gap - 1e-8):
++            return False
++        score = cost(counts, workers)
++        changes = resource_changes(layout, proposal, start_workers, workers)
++        if not changes:
++            return False
++        if baseline_valid and gap_score >= baseline_gap - 1e-8 and score >= baseline_cost:
++            # Explicit same-station ordering is a corrective decision, even when resource count ties.
++            if not any(item.kind == "sequence_change" for item in changes):
++                return False
++        if baseline_gap > 0 and gap_score >= baseline_gap - 1e-8 and baseline_valid:
++            return False
++        movement = sum(item.kind == "operation_move" for item in changes)
++        candidate_checks = checks(samples)
++        # If the current factory is undersized, prefer a fully proven target
++        # hit to a sampling-resolution result before comparing resource costs.
++        inexact = sum(row.attainment != "met" for row in candidate_checks) if baseline_gap > 0 else 0
++        rank = (gap_score, inexact, score, movement, sum(abs(a-b) for a,b in zip(counts, current)))
++        if winner is None or rank < winner[0]:
++            winner = (rank, proposal, tuple(samples), changes, proof, within_headroom)
++        return True
++
++    try:
++        if strong:
++            # The locks field is an explicit compatibility authorization for
++            # released tasks on this machine-paced route. An omitted field
++            # from older API clients preserves assignments by default.
++            model_constraints = constraints.model_copy(update={"machine_weight": constraints.machine_weight or 1})
++            if "locks" not in getattr(constraints, "model_fields_set", set()):
++                from types import SimpleNamespace
++                model_constraints = model_constraints.model_copy(update={"locks": [
++                    SimpleNamespace(operation=f"{s.id} {i}", station_id=s.id)
++                    for s in layout.stations for i in range(len(s.operations))
++                ]})
++            try:
++                target = max(observed.values())
++                model = serial_line.make_instance(layout, model_constraints,
++                    config.model_copy(update={"operator_count": 0}), planning_takt=3600 / target if target else None)
++            except serial_line.HardLimitError as error:
++                return result_type(status="infeasible", before_metrics=before[0], binding_category=error.category,
++                                   message=str(error), demand_checks=checks(), paired_runs=len(before))
++            except ValueError:
++                # Resource sizing still has a real route and can use measured
++                # baseline throughput when no serial takt is identifiable.
++                model = None
++            if model is not None:
++                try:
++                    solution = study_solver.solve(model, variant="B", time_limit_s=min(15, max(0.1, deadline - monotonic())))
++                except PulpSolverError:
++                    solution = {"status": "no_feasible_timeout"}
++                serial_status = solution["status"]
++                if serial_status in ("optimal", "feasible_timeout"):
++                    try:
++                        if not study_solver.verify_solution(model, solution["assignment"], solution["machines"]):
++                            raise ValueError("Resource bounds or operation assignment failed verification.")
++                        proposal = serial_line.translate(layout, model, solution["assignment"], solution["machines"])
++                    except (ValueError, KeyError, IndexError) as error:
++                        return result_type(status="validation_failed", message=f"Invalid serial solver incumbent: {error}")
++                    workers = 0 if constraints.operator_weight > 0 else min(start_workers, operator_cap if operator_cap is not None else start_workers)
++                    consider(proposal, tuple(s.num_machines for s in proposal.stations), workers,
++                             (serial_status, solution.get("gap_pct")) if constraints.machine_weight > 0 else None)
++
++        if fixed_feasible:
++            start = tuple(min(n, station_cap) if equipped and station_cap is not None else n
++                          for n, equipped in zip(current, physical))
++            if machine_cap is not None:
++                surplus = sum(n for n, equipped in zip(start, physical) if equipped) - machine_cap
++                reduced = list(start)
++                busy = {s.station_id: s.utilization for s in before[0].stations}
++                for i in sorted(range(len(start)), key=lambda i: busy.get(layout.stations[i].id, 0)):
++                    if surplus <= 0:
++                        break
++                    if physical[i]:
++                        cut = min(surplus, reduced[i] - 1)
++                        reduced[i] -= cut
++                        surplus -= cut
++                start = tuple(reduced)
++            p_start = max(worker_min, start_workers)
++            if operator_cap is not None:
++                p_start = min(p_start, operator_cap)
++            # Always probe the smallest pool and largest safe step independently.
++            # Then refine from verified incumbents using neighborhoods.
++            workers = list(dict.fromkeys([worker_min, p_start, (worker_min+p_start)//2, max(worker_min, p_start-1)]))
++            if baseline_gap > 0 and worker_min > 0:
++                workers.extend(p_start + step for step in (1, 2))
++            consider(fixed, start, p_start)
++            for p in workers:
++                consider(fixed, start, p)
++            minimum = (1,) * len(start)
++            for p in workers[:3]:
++                consider(fixed, minimum, p)
++            if baseline_gap > 0:
++                busy = {s.station_id: s.utilization for s in before[0].stations}
++                priority = sorted(range(len(start)), key=lambda i: -busy.get(layout.stations[i].id, 0))
++                for counts, p in expansion_trials(start, p_start, slot_limits, worker_limit, priority, worker_min > 0):
++                    consider(fixed, counts, p)
++                    if candidates >= CANDIDATE_LIMIT * 2 // 3:
++                        # Reserve part of the budget to trim and compare the
++                        # verified capacity configurations found so far.
++                        break
++            for i, count in enumerate(start):
++                if count > 1:
++                    candidate = (*start[:i], count - 1, *start[i+1:])
++                    for p in (worker_min, p_start):
++                        consider(fixed, candidate, p)
++            for _ in range(3):
++                active = winner[1] if winner is not None else None
++                anchor = tuple(s.num_machines for s in active.stations) if active and not any(
++                    c.kind == "operation_move" for c in winner[3]) else start
++                pool = active.applied_operator_count if active else p_start
++                for i in range(len(anchor)):
++                    n = anchor[i]
++                    increments = {1, n - 1}
++                    if baseline_gap > 0:
++                        increments.update((n + 1, n + 2))
++                    for count in sorted(increments):
++                        if count < 1 or count == n:
++                            continue
++                        candidate = (*anchor[:i], count, *anchor[i+1:])
++                        consider(fixed, candidate, pool)
++                        if pool > worker_min and physical[i]:
++                            consider(fixed, candidate, worker_min)
++                if pool > worker_min:
++                    consider(fixed, anchor, (worker_min + pool) // 2)
++                    consider(fixed, anchor, pool - 1)
++                if winner is None or winner[1] is active:
++                    break
++    except SimulationBudgetExceeded:
++        search_stopped = True
++
++    if winner is None:
++        if serial_status == "no_feasible_timeout" or search_stopped:
++            return result_type(status="no_feasible_timeout", before_metrics=before[0],
++                               message="The search limit was reached without a verified improvement. No changes were applied.",
++                               demand_checks=checks(), paired_runs=len(before))
++        if not fixed_feasible:
++            return result_type(status="infeasible", before_metrics=before[0], binding_category="locks",
++                               message="No verified reassignment satisfies the station locks and precedence.",
++                               demand_checks=checks(), paired_runs=len(before))
++        message = ("No tested allocation improved service or reduced the selected resource cost while preserving throughput and the entered limits."
++                   if baseline_valid else
++                   "The baseline exceeds an entered limit. No allocation tested met both that limit and the service checks.")
++        if baseline_gap > 0:
++            message = "The current factory falls short of demand. " + message
++        return result_type(status="no_improvement", before_metrics=before[0], message=message,
++                           demand_checks=checks(), paired_runs=len(before))
++
++    rank, proposal, samples, changes, proof, within_headroom = winner
++    status, bound = proof if proof else ("feasible_timeout", None)
++    assessment = checks(samples)
++    message = ("Verified with three paired simulation seeds. "
++               + ("The current factory falls short at the requested demand. This proposal adds capacity. "
++                  if baseline_gap > 0 and any((c.delta or 0) > 0 for c in changes) else "")
++               + ("Best verified improvement. Some demand remains unmet. " if any(
++                   row.attainment == "shortfall" for row in assessment) else "")
++               + ("The best-effort plan increases utilization above the preferred ceiling at one or more stations. "
++                  if not within_headroom else "")
++               + ("Resource search returned the best candidate tested. "
++                  if not proof else "The solver gap applies only to the deterministic serial task and machine model."))
++    return result_type(status=status, proposed_layout=proposal, before_metrics=before[0], after_metrics=samples[0],
++                       change_list=changes, optimality_gap_pct=bound, message=message,
++                       verification="serial_milp" if proof else "resource_search", paired_runs=len(samples),
++                       demand_checks=assessment)
+diff --git a/backend/app/optimization/serial_line.py b/backend/app/optimization/serial_line.py
+index 6670923c66a7eeb17b9e4c971d53de6e3b6e1ec5..a7265bc696ff53b2bebeb5c30f6d37120f1805ba 100644
+--- a/backend/app/optimization/serial_line.py
++++ b/backend/app/optimization/serial_line.py
+@@ -40,7 +40,7 @@ def ordered_stations(layout):
+     return [by_id[key] for key in order if key in by_id]
+ 
+ 
+-def make_instance(layout, constraints, config):
++def make_instance(layout, constraints, config, *, planning_takt=None):
+     stations = ordered_stations(layout)
+     membership = resolve_lines(layout)
+     if len(membership.lines) != 1 or any(membership.shared.values()):
+@@ -51,7 +51,9 @@ def make_instance(layout, constraints, config):
+     if any(not s.has_machine or any(op.operators_required for op in s.operations) for s in stations):
+         raise ValueError("This optimization supports automated, machine-paced tasks. Use Simulate for manual or hybrid lines.")
+     # Preserve an explicit zero so invalid takt cannot become a hidden default.
+-    if line.takt_time is not None:
++    if planning_takt is not None:
++        takt = planning_takt
++    elif line.takt_time is not None:
+         takt = line.takt_time
+     elif line.target_throughput:
+         takt = 3600 / line.target_throughput
+diff --git a/backend/app/optimization/service.py b/backend/app/optimization/service.py
+index b668d0fc3ebd11711ba77caa1646c4cbe1fa3010..5004634bdd2629230186e49673a63ffe65ac5fe2 100644
+--- a/backend/app/optimization/service.py
++++ b/backend/app/optimization/service.py
+@@ -29,6 +29,7 @@ from ..simulation.engine import run_simulation
+ from ..simulation.line_balancer import balance_line
+ from ..simulation.lines import resolve_lines
+ from ..simulation.models import (
++    DemandCheck,
+     Layout,
+     Operation,
+     SimulationConfig,
+@@ -365,6 +366,9 @@ class OptimizeResult:
+     optimality_gap_pct: Optional[float] = None
+     binding_category: Optional[str] = None
+     message: str = ""
++    verification: Optional[str] = None
++    paired_runs: Optional[int] = None
++    demand_checks: list[DemandCheck] = field(default_factory=list)
+ 
+ 
+ def run_legacy_optimize(
+@@ -562,42 +566,7 @@ def run_legacy_optimize(
+     )
+ 
+ def run_optimize(layout: Layout, constraints: Any, config: SimulationConfig) -> OptimizeResult:
+-    """Propose and screen a verified serial-machine allocation without mutating inputs."""
+-    from . import serial_line, study_solver
+-    from ..simulation.engine import _resolve_operator_capacity
+-
+-    try:
+-        instance = serial_line.make_instance(layout, constraints, config)
+-    except serial_line.HardLimitError as exc:
+-        return OptimizeResult(status=_STATUS_INFEASIBLE, binding_category=exc.category, message=str(exc))
+-    except ValueError as exc:
+-        return OptimizeResult(status=_STATUS_VALIDATION_FAILED, message=str(exc))
+-
+-    screened_config = config.model_copy(update={"seed": _COMPARISON_SEED,
+-        "operator_count": _resolve_operator_capacity(layout, config)})
+-    before = run_simulation(layout, screened_config)
+-    try:
+-        solution = study_solver.solve(instance, variant="B", time_limit_s=_SOLVER_TIME_LIMIT_S)
+-    except ValueError as exc:
+-        return OptimizeResult(status=_STATUS_VALIDATION_FAILED, before_metrics=before, message=str(exc))
+-    status = solution["status"]
+-    if status == _STATUS_INFEASIBLE:
+-        return OptimizeResult(status=status, before_metrics=before,
+-            message="No assignment satisfies the specified precedence, station locks, machine limits and takt capacity together.")
+-    if status not in (_STATUS_OPTIMAL, _STATUS_FEASIBLE_TIMEOUT):
+-        return OptimizeResult(status=status, before_metrics=before,
+-            message="The solver returned no verified plan within the available solve. No proposal is available.")
+-    try:
+-        proposal = serial_line.translate(layout, instance, solution["assignment"], solution["machines"])
+-        after = run_simulation(proposal, screened_config)
+-    except ValueError as exc:
+-        return OptimizeResult(status=_STATUS_VALIDATION_FAILED, before_metrics=before, message=str(exc))
+-    if before.throughput > 0 and after.throughput < before.throughput * _THROUGHPUT_KEEP_FRACTION:
+-        return OptimizeResult(status=_STATUS_NO_IMPROVEMENT, before_metrics=before,
+-            message=f"The proposed plan lowered simulated output from {before.throughput:.1f} to {after.throughput:.1f} units/hour in the paired screening run.")
+-    if before.throughput == after.throughput == 0:
+-        return OptimizeResult(status=_STATUS_VALIDATION_FAILED, before_metrics=before,
+-            message="Neither screening run completed a unit. Increase the run duration or review flow before comparing plans.")
+-    return OptimizeResult(status=status, proposed_layout=proposal, before_metrics=before, after_metrics=after,
+-        change_list=build_change_list(layout, proposal), optimality_gap_pct=solution["gap_pct"],
+-        message="Machine allocation under the serial-line model. Facility staffing is fixed.")
++    """Search the current topology and verify every proposal in the simulator."""
++    from .resource_search import optimize_resources
++
++    return optimize_resources(layout, constraints, config, OptimizeResult)
+diff --git a/backend/app/routers/simulator.py b/backend/app/routers/simulator.py
+index fff430707ff48ff3f4e7be951ae5fc41aa5a78a9..cd11af8d7f87b70fc5950c9afcdf022900153033 100644
+--- a/backend/app/routers/simulator.py
++++ b/backend/app/routers/simulator.py
+@@ -9,6 +9,7 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+ from pydantic import BaseModel, Field
+ 
+ from app.simulation.models import (
++    DemandCheck,
+     Layout,
+     LineBalanceProposal,
+     SimulationConfig,
+@@ -120,7 +121,7 @@ class ChangeListItem(BaseModel):
+     this model with no remapping (Req 7.1 to 7.4).
+     """
+ 
+-    kind: Literal["operation_move", "operator_delta", "machine_delta"]
++    kind: Literal["operation_move", "operator_delta", "machine_delta", "slot_delta", "sequence_change"]
+     station_id: str
+     station_name: str
+     operation_name: Optional[str] = None  # for operation_move
+@@ -169,6 +170,9 @@ class OptimizeResponse(BaseModel):
+         Literal["takt_capacity", "operator_cap", "machine_cap", "locks"]
+     ] = None
+     message: str = ""
++    verification: Optional[Literal["serial_milp", "resource_search"]] = None
++    paired_runs: Optional[int] = None
++    demand_checks: list[DemandCheck] = Field(default_factory=list)
+ 
+ 
+ @router.post("/run", response_model=SimulationResult)
+@@ -196,7 +200,7 @@ async def simulate_run(request: SimulationRunRequest):
+ 
+ 
+ @router.post("/optimize", response_model=OptimizeResponse)
+-async def optimize(request: OptimizeRequest):
++def optimize(request: OptimizeRequest):
+     """Run the Auto-Optimize pipeline on the provided layout and constraints.
+ 
+     Mirrors simulate_run exactly: validate the layout first and return a 422 on a
+@@ -247,6 +251,9 @@ async def optimize(request: OptimizeRequest):
+         optimality_gap_pct=result.optimality_gap_pct,
+         binding_category=result.binding_category,
+         message=result.message,
++        verification=result.verification,
++        paired_runs=result.paired_runs,
++        demand_checks=result.demand_checks,
+     )
+ 
+ 
+diff --git a/backend/app/simulation/demand.py b/backend/app/simulation/demand.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0073dcbc250afc887d2be61c3abf0c7014964b3b
+--- /dev/null
++++ b/backend/app/simulation/demand.py
+@@ -0,0 +1,94 @@
++"""Shared good-output targets and raw feed rates for simulation and optimization."""
++from collections import defaultdict
++from dataclasses import dataclass
++import math
++
++from .lines import LineAssignment
++from .models import Layout, SimulationConfig
++
++MAX_AUTO_RAW_PER_HOUR = 20_000
++MIN_PLANNING_YIELD = 0.02
++
++
++@dataclass(frozen=True)
++class DemandPlan:
++    facility: float
++    lines: dict[str, float]
++    raw_rates: dict[str, float]
++
++
++def plan_demand(layout: Layout, config: SimulationConfig, assignment: LineAssignment) -> DemandPlan:
++    facility = config.target_throughput or (3600 / config.takt_time if config.takt_time else 0)
++    # Explicit line demand is independent of the facility goal. Any unassigned
++    # portion of the facility goal is apportioned once, across unspecified lines.
++    lines = {line.line_id: line.target_throughput if line.target_throughput is not None else
++             (3600 / line.takt_time if line.takt_time else 0) for line in assignment.lines}
++    by_line = defaultdict(list)
++    for source in layout.sources:
++        by_line[assignment.element_lines[source.id][0]].append(source)
++    unspecified = [line.line_id for line in assignment.lines if line.line_id in by_line
++                   and line.target_throughput is None and line.takt_time is None]
++    extra = max(0, facility - sum(lines.values()))
++    for line_id in unspecified:
++        lines[line_id] = extra / len(unspecified)
++
++    feed_goals = dict(lines)
++    if not unspecified and extra:
++        # Explicit targets remain minima. Allocate additional facility feed to
++        # lines whose auto sources can actually raise their supply.
++        flexible = [key for key, sources in by_line.items() if any(s.arrival_rate == 0 for s in sources)]
++        for key in flexible:
++            feed_goals[key] += extra / len(flexible)
++
++    station_yield = {s.id: 1 - s.scrap_rate / 100 for s in layout.stations}
++    outgoing = defaultdict(list)
++    for edge in layout.connections:
++        outgoing[edge.source_id].append(edge.target_id)
++
++    def route_yield(source_id):
++        # Serial paths get their exact expected quality yield. For branching,
++        # count each reachable workstation once, including every possible route.
++        # This conservative planning estimate leaves routing and yield validation
++        # to the simulator. The visited set avoids counting a shared merge twice.
++        visited = set()
++        pending = [source_id]
++        quality = 1.0
++        while pending:
++            item = pending.pop()
++            if item not in visited:
++                visited.add(item)
++                quality *= station_yield.get(item, 1)
++                pending.extend(outgoing[item])
++        return quality
++
++    raw_rates = {}
++    horizon = (config.duration_seconds - config.warmup_seconds) / 3600
++    for line_id, sources in by_line.items():
++        goal = feed_goals[line_id]
++        auto = [s for s in sources if s.arrival_rate == 0]
++        yields = {s.id: route_yield(s.id) for s in sources}
++        supplied = 0.0
++        for source in sources:
++            if source.arrival_rate > 0:
++                raw_rates[source.id] = source.arrival_rate
++                supplied += source.arrival_rate * yields[source.id]
++        if not auto:
++            continue
++        assigned = max(0, goal - supplied) / len(auto)
++        for source in auto:
++            estimated_yield = yields[source.id]
++            if facility == 0 and not any(lines.values()):
++                # Preserve the established saturated-feed experiment when no
++                # demand or takt is configured at either scope.
++                raw_rates[source.id] = 1e6
++                continue
++            # Reserve two estimated sampling deviations for scrap exposure.
++            # An explicit override is never inflated or replaced. Actual
++            # throughput must still qualify on each simulated sample.
++            reserve = 2 * math.sqrt(assigned * (1 - estimated_yield) / horizon)
++            raw_required = (assigned + reserve) / max(estimated_yield, MIN_PLANNING_YIELD)
++            # The engine dispatches whole batches in a finite observation
++            # window. Round the auto allocation up by less than one batch.
++            batch_count = math.ceil(min(raw_required, MAX_AUTO_RAW_PER_HOUR) * horizon / source.batch_size - 1e-10)
++            raw_rates[source.id] = min(MAX_AUTO_RAW_PER_HOUR, max(0, batch_count) * source.batch_size / horizon)
++    return DemandPlan(facility, lines, raw_rates)
+diff --git a/backend/app/simulation/engine.py b/backend/app/simulation/engine.py
+index 27465ad456a234b632cd99860f5c89c0d467a294..a1d274b13e91cefc31efc08c08bab4b72a2a4194 100644
+--- a/backend/app/simulation/engine.py
++++ b/backend/app/simulation/engine.py
+@@ -20,6 +20,7 @@ Later tasks (16.2-16.4) refine the time-accounting buckets and the labor /
+ value-added metrics; this rework leaves clear seams for those.
+ """
+ 
++from time import monotonic
+ import simpy
+ import random
+ from typing import Optional
+@@ -30,7 +31,8 @@ from .models import (
+     Station, Source, Buffer, Connection, Operation,
+ )
+ from .validator import validate_layout
+-from .lines import resolve_lines
++from .demand import DemandPlan, plan_demand
++from .lines import nominal_serial_rate, resolve_lines
+ from .results import assemble_per_line_results
+ 
+ 
+@@ -58,18 +60,38 @@ def _resolve_operator_capacity(layout: Layout, config: SimulationConfig) -> int:
+ 
+     Order of precedence:
+       1. ``config.operator_count`` when not None.
+-      2. Sum of ``layout.operator_pools[*].count`` when any pools exist.
+-      3. The layout's total operators required
++      2. Applied layout workforce, when present.
++      3. Sum of ``layout.operator_pools[*].count`` when any pools exist.
++      4. The layout's total operators required
+          (sum over stations of ``station.total_operators_required``).
+     """
+     if config.operator_count is not None:
+         return int(config.operator_count)
++    if layout.applied_operator_count is not None:
++        return layout.applied_operator_count
+     if layout.operator_pools:
+         return sum(p.count for p in layout.operator_pools)
+     return sum(s.total_operators_required for s in layout.stations)
+ 
+ 
+-def run_simulation(layout: Layout, config: SimulationConfig) -> SimulationResult:
++class SimulationBudgetExceeded(TimeoutError):
++    """An interactive optimization run exceeded its event or wall budget."""
++
++
++class _OptimizationEnvironment(simpy.Environment):
++    def __init__(self, deadline):
++        super().__init__()
++        self.deadline = deadline
++        self.events = 0
++
++    def step(self):
++        self.events += 1
++        if self.events % 512 == 0 and (self.events >= 400_000 or monotonic() >= self.deadline):
++            raise SimulationBudgetExceeded("Simulation screening exceeded its interactive budget.")
++        super().step()
++
++
++def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float | None = None, demand: DemandPlan | None = None) -> SimulationResult:
+     """Run a discrete event simulation on the factory floor layout."""
+     errors = validate_layout(layout)
+     if errors:
+@@ -81,6 +103,7 @@ def run_simulation(layout: Layout, config: SimulationConfig) -> SimulationResult
+     # truth the results assembly consumes to build the per-line breakdown. This
+     # does not touch any aggregate computation below.
+     line_assignment = resolve_lines(layout)
++    demand = demand if demand is not None else plan_demand(layout, config, line_assignment)
+ 
+     # ─── Optional reproducibility seam ───────────────────────────────
+     # Explicit seeding only: default behavior remains non-deterministic.
+@@ -115,7 +138,7 @@ def run_simulation(layout: Layout, config: SimulationConfig) -> SimulationResult
+             incoming[conn.target_id].append(conn)
+ 
+     # SimPy environment
+-    env = simpy.Environment()
++    env = simpy.Environment() if deadline is None else _OptimizationEnvironment(deadline)
+ 
+     # ─── Resources ───────────────────────────────────────────────────
+ 
+@@ -892,17 +915,12 @@ def run_simulation(layout: Layout, config: SimulationConfig) -> SimulationResult
+         # degenerate empty-assignment case where the source id is absent.
+         src_lines = line_assignment.element_lines.get(source.id, [])
+         line_id = src_lines[0] if src_lines else None
+-        # Auto_Match_Arrival_Rate: an arrival_rate of 0 means "don't throttle at the
+-        # source": match Target Throughput when supplied, else push at a high rate so
+-        # the line self-throttles at its bottleneck (avoids a divide-by-zero and lets an
+-        # auto-generated Source run without the user configuring throughput).
+-        effective_rate = source.arrival_rate
+-        if effective_rate <= 0:
+-            if config.target_throughput and config.target_throughput > 0:
+-                effective_rate = config.target_throughput
+-            else:
+-                effective_rate = 1e6
+-        inter_arrival = 3600.0 / effective_rate
++        raw_rate = demand.raw_rates[source.id]
++        if raw_rate <= 0:
++            return
++        # Arrival Rate is raw units/hr. Batch Size controls how those units
++        # cluster, so dividing by batch_size gives arrival events per hour.
++        inter_arrival = 3600.0 * source.batch_size / raw_rate
+ 
+         while True:
+             if source.variability > 0:
+@@ -1126,6 +1144,7 @@ def run_simulation(layout: Layout, config: SimulationConfig) -> SimulationResult
+         station_metrics_list.append(StationMetrics(
+             station_id=station.id,
+             station_name=station.name,
++            parallel_slots=station.num_machines,
+             scrap_pct=scrap_pct,
+             setup_impact=setup_impact,
+             utilization=round(utilization, 1),
+@@ -1262,8 +1281,8 @@ def run_simulation(layout: Layout, config: SimulationConfig) -> SimulationResult
+ 
+     # Throughput gap
+     throughput_gap = None
+-    if config.target_throughput and config.target_throughput > 0:
+-        gap = ((config.target_throughput - throughput) / config.target_throughput) * 100
++    if demand.facility > 0:
++        gap = ((demand.facility - throughput) / demand.facility) * 100
+         throughput_gap = round(max(0, gap), 1)
+ 
+     # ─── Per-line breakdown (additive) ───────────────────────────────
+@@ -1307,6 +1326,7 @@ def run_simulation(layout: Layout, config: SimulationConfig) -> SimulationResult
+         labor_utilization=round(labor_utilization, 1),
+         line_balance=line_balance,
+         config=config,
++        demand_targets=demand.lines,
+         station_line_raw=station_line_raw,
+         completed_by_line=dict(completed_by_line),
+         lead_times_by_line={k: list(v) for k, v in lead_times_by_line.items()},
+@@ -1330,6 +1350,8 @@ def run_simulation(layout: Layout, config: SimulationConfig) -> SimulationResult
+         recommendations=[],
+         lines=per_line_results,
+         simulation_duration=duration,
+-        target_throughput=config.target_throughput,
++        target_throughput=demand.facility or config.target_throughput,
++        source_raw_rates=demand.raw_rates,
++        nominal_serial_rate=nominal_serial_rate(layout),
+         throughput_gap_pct=throughput_gap,
+     )
+diff --git a/backend/app/simulation/lines.py b/backend/app/simulation/lines.py
+index 0693307a2b88844318408224c0628e01c764fd12..fc510a33ed77f76ba85b48301ead4e3e226f0beb 100644
+--- a/backend/app/simulation/lines.py
++++ b/backend/app/simulation/lines.py
+@@ -274,6 +274,25 @@ def resolve_lines(layout: Layout) -> LineAssignment:
+         shared=shared,
+     )
+ 
++def nominal_serial_rate(layout: Layout) -> float | None:
++    """Nominal slot throughput on a single mandatory path, before losses."""
++    if len(layout.sources) != 1 or len(layout.sinks) != 1 or len(layout.lines) > 1 or not layout.stations:
++        return None
++    expected = {node.id for node in [*layout.sources, *layout.stations, *layout.buffers, *layout.sinks]}
++    links = {edge.source_id: edge.target_id for edge in layout.connections}
++    if len(links) != len(layout.connections):
++        return None
++    visited = set()
++    node = layout.sources[0].id
++    while node not in visited and node in links:
++        visited.add(node)
++        node = links[node]
++    if node != layout.sinks[0].id or node in visited or visited | {node} != expected:
++        return None
++    rates = [3600 * s.num_machines / s.effective_cycle_time for s in layout.stations if s.effective_cycle_time > 0]
++    return min(rates) if len(rates) == len(layout.stations) else None
++
++
+ # ── Per-line target, takt, and throughput gap helpers ───────────────────────
+ # These are pure functions used by the results assembly to judge a line against
+ # its own demand. A line may carry its own target_throughput and takt_time
+diff --git a/backend/app/simulation/models.py b/backend/app/simulation/models.py
+index 7838e4b9acf1638122466998d080de34a1c9ee30..91c0a14fc20ead7a40a6f31d2b2b60edb5c6c367 100644
+--- a/backend/app/simulation/models.py
++++ b/backend/app/simulation/models.py
+@@ -71,8 +71,7 @@ class Source(FiniteInputModel):
+     x: float
+     y: float
+     arrival_rate: float = Field(ge=0,
+-        description="Units per hour arriving. 0 = Auto_Match_Arrival_Rate "
+-                    "(match Target Throughput / line capacity at run time).")
++        description="Raw units per hour arriving. 0 = plan feed from good-output demand at run time.")
+     batch_size: int = Field(ge=1, default=1, description="Units per arrival")
+     variability: float = Field(ge=0, le=1, default=0.0, description="Arrival variability (0=constant, 1=high)")
+     # Behavior when this element has 2+ outgoing connections (a split):
+@@ -219,6 +218,7 @@ class Layout(BaseModel):
+     buffers: list[Buffer] = []
+     sinks: list[Sink] = []
+     operator_pools: list[OperatorPool] = []
++    applied_operator_count: Optional[int] = Field(default=None, ge=0, description="Saved facility-wide concurrent workforce")
+     connections: list[Connection] = []
+     lines: list[LineInfo] = []
+     floor_plan: Optional[FloorPlan] = None
+@@ -280,6 +280,7 @@ class StationMetrics(BaseModel):
+     """Per-station simulation metrics."""
+     station_id: str
+     station_name: str
++    parallel_slots: int = Field(default=1, ge=1)
+     utilization: float = Field(ge=0, le=100, description="% time busy")
+     avg_queue_length: float = Field(ge=0)
+     max_queue_length: float = Field(ge=0)
+@@ -408,6 +409,16 @@ class LineBalanceProposal(BaseModel):
+     message: str = Field(default="", description="Explanation, especially for best-effort proposals")
+ 
+ 
++class DemandCheck(BaseModel):
++    """Good-unit service for a factory or line across the screening runs."""
++    scope: str
++    target_units_per_hour: float
++    current_units_per_hour: float
++    proposed_units_per_hour: Optional[float] = None
++    max_shortfall_units_per_hour: float
++    attainment: Literal["met", "within_sample_resolution", "shortfall"]
++
++
+ class SimulationResult(BaseModel):
+     """Complete simulation output."""
+     # Summary
+@@ -433,6 +444,8 @@ class SimulationResult(BaseModel):
+     lines: list[PerLineResult] = []
+ 
+     # Config echo
++    source_raw_rates: dict[str, float] = Field(default_factory=dict)
++    nominal_serial_rate: Optional[float] = None
+     simulation_duration: float
+     target_throughput: Optional[float] = None
+     throughput_gap_pct: Optional[float] = None  # % below target
+diff --git a/backend/app/simulation/recommender.py b/backend/app/simulation/recommender.py
+index 8697cf73bf283f1e262a79eb6ac452659744e006..113ae8f4e488b5840578f01d6d76f3e46b4831cd 100644
+--- a/backend/app/simulation/recommender.py
++++ b/backend/app/simulation/recommender.py
+@@ -16,6 +16,7 @@ whole-factory rollup, backward compatible) and ``generate_line_recommendations``
+ (one line's scoped recommendations).
+ """
+ 
++from .lines import nominal_serial_rate
+ from .models import (
+     Buffer,
+     BufferMetrics,
+@@ -117,7 +118,7 @@ def _diagnose(
+     for sm in stations:
+         station = station_map.get(sm.station_id)
+         name = sm.station_name
+-        ect = sm.effective_cycle_time
++        ect = sm.effective_cycle_time / (station.num_machines if station else sm.parallel_slots)
+         util = sm.utilization
+ 
+         over_takt_flagged = False
+@@ -132,10 +133,10 @@ def _diagnose(
+                 element_name=name,
+                 problem="bottleneck",
+                 severity="high",
+-                action=f"Speed up '{name}' or add a second machine: it takes {ect:.0f}s "
+-                       f"per unit but only {takt:.0f}s is allowed.",
+-                description=f"'{name}' runs at {ect:.0f}s per unit against a {takt:.0f}s takt, "
+-                            f"so it can't keep pace with demand and paces the whole line.",
++                action=f"Reduce work at '{name}' or test added capacity. Its nominal time per "
++                       f"unit across the current slots is {ect:.0f}s, versus a {takt:.0f}s takt.",
++                description=f"At the full line rate, '{name}' would take {ect:.0f}s per unit "
++                            f"across its current slots against a {takt:.0f}s takt.",
+                 estimated_throughput_gain_pct=round(gain, 1),
+             ))
+ 
+@@ -308,26 +309,21 @@ def _diagnose(
+                 estimated_throughput_gain_pct=round(min((op.required - op.supplied) * 8.0, 30.0), 1),
+             ))
+ 
+-    # Line ceiling below demand.
+-    slowest = line_balance.slowest_station_cycle
+-    if slowest > 0:
+-        ceiling = 3600.0 / slowest
+-        target = target_throughput
+-        if target and ceiling < target * 0.98:
+-            gap_pct = (target - ceiling) / target * 100.0 if target > 0 else 0.0
+-            recommendations.append(Recommendation(
+-                element_id="line_ceiling",
+-                element_name="Line Ceiling",
+-                problem="low_throughput",
+-                severity="high",
+-                action=f"The slowest station caps this line at ~{ceiling:.0f}/hr, below the "
+-                       f"{target:.0f}/hr you need. Rebalancing alone won't be enough, so make the slowest "
+-                       f"station faster or add one.",
+-                description=f"With the slowest step at {slowest:.0f}s per unit, the line can't exceed "
+-                            f"~{ceiling:.0f}/hr no matter how work is shuffled, short of the {target:.0f}/hr "
+-                            f"target.",
+-                estimated_throughput_gain_pct=round(min(gap_pct, 40.0), 1),
+-            ))
++    # Only a mandatory serial route has a station-derived line-wide bound.
++    ceiling = nominal_serial_rate(layout)
++    if ceiling is not None and target_throughput and ceiling < target_throughput * 0.98:
++        gap_pct = (target_throughput - ceiling) / target_throughput * 100.0
++        recommendations.append(Recommendation(
++            element_id="line_ceiling",
++            element_name="Line Ceiling",
++            problem="low_throughput",
++            severity="high",
++            action=f"Current station work and slots cap nominal output at {ceiling:.0f}/hr, "
++                   f"below the {target_throughput:.0f}/hr target. Test task rebalancing or additional slots.",
++            description="This nominal bound assumes current task assignments and parallel slots. "
++                        "The simulation also accounts for labor, losses and flow.",
++            estimated_throughput_gain_pct=round(min(gap_pct, 40.0), 1),
++        ))
+ 
+     # Existing WIP / buffer recommendations.
+     for bm in buffers:
+diff --git a/backend/app/simulation/results.py b/backend/app/simulation/results.py
+index 13817e6c61befef811247685668f33903611cc2f..7183c48e1ace64971bfd5963e59c032e4a942892 100644
+--- a/backend/app/simulation/results.py
++++ b/backend/app/simulation/results.py
+@@ -32,7 +32,7 @@ from .models import (
+ )
+ from .lines import (
+     LineAssignment, ResolvedLine,
+-    line_effective_target, line_effective_takt, line_throughput_gap,
++    line_effective_target, line_throughput_gap,
+ )
+ 
+ 
+@@ -332,6 +332,7 @@ def assemble_per_line_results(
+     labor_utilization: float,
+     line_balance: LineBalanceMetrics,
+     config: SimulationConfig,
++    demand_targets: Optional[dict[str, float]] = None,
+     station_line_raw: Optional[dict] = None,
+     completed_by_line: Optional[dict] = None,
+     lead_times_by_line: Optional[dict] = None,
+@@ -477,8 +478,10 @@ def assemble_per_line_results(
+                 line_buffers.append(bm)
+ 
+         # ─── Per-line target / takt / gap (task 4 helpers) ───────────
+-        effective_target = line_effective_target(line, global_target)
+-        effective_takt = line_effective_takt(line, global_target)
++        effective_target = (line_effective_target(line, global_target) if demand_targets is None
++                            else demand_targets.get(line.line_id) or None)
++        effective_takt = (line.takt_time if line.takt_time is not None else
++                          3600 / effective_target if effective_target else None)
+ 
+         # ─── Per-line summary scalars ────────────────────────────────
+         if is_single_line:
+diff --git a/backend/tests/optimization/test_demand_expansion.py b/backend/tests/optimization/test_demand_expansion.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..5dab51505cbd6f9bbd0c9ffab64eaa3fd5a14e13
+--- /dev/null
++++ b/backend/tests/optimization/test_demand_expansion.py
+@@ -0,0 +1,185 @@
++"""Independent 400→600-unit demand-change fixtures and solve/Apply replays."""
++from copy import deepcopy
++from itertools import product
++import json
++
++import pytest
++from fastapi.testclient import TestClient
++
++from app.main import app
++from app.simulation.engine import run_simulation
++from app.simulation.models import Layout, SimulationConfig
++from tests.optimization.test_full_scope_workflow import build, operation, post, sink, source, station
++
++PRODUCTIVE_SECONDS = 7.5 * 3600
++TEST_SEEDS = (12345, 17291, 24107)
++
++
++def settings(daily):
++    return dict(duration_seconds=PRODUCTIVE_SECONDS, warmup_seconds=300,
++                takt_time=PRODUCTIVE_SECONDS / daily, target_throughput=daily / 7.5, seed=TEST_SEEDS[0])
++
++
++def examples():
++    path = [("feed","prep"),("prep","pack"),("pack","done")]
++    one = [("feed","prep"),("prep","done")]
++    bare = [source(rate=0)]
++    both = build([station("prep",1,ops=[operation("Process",50,1)])], one, sources=bare,workers=1)
++    partial = build([station("prep",1,ops=[operation("Process",50,1)]),
++                     station("pack",1,ops=[operation("Pack",14,1)])], path, sources=bare, workers=1)
++    shared = build([station("prep",1,ops=[operation("Process",50,1)],lines=["a","b"])],
++                   [("a-in","prep"),("b-in","prep"),("prep","a-out"),("prep","b-out")],
++                   sources=[source("a-in",0,"a"),source("b-in",0,"b")],
++                   sinks=[sink("a-out","a"),sink("b-out","b")],
++                   lines=[{"id":"a","name":"Line A","target_throughput":35},
++                          {"id":"b","name":"Line B"}], workers=1)
++    return {
++        "sufficient": (build([station("prep",2,ops=[operation("Process",25,0)])], one, sources=bare,workers=1), {}),
++        "rebalance": (build([station("prep",1,ops=[operation("Dose",24,0), operation("Fill",12,0), operation("Seal",13,0)]),
++                             station("pack",1,ops=[operation("Pack",21,0)])], path, sources=bare, workers=1),
++                      {"allow_add_machines":False, "locks":[]}),
++        "workers": (build([station("prep",1,equipped=False,ops=[operation("Prepare",27,1)]),
++                           station("pack",1,equipped=False,ops=[operation("Pack",27,1)])], path, sources=bare,workers=1), {}),
++        "machines": (build([station("prep",1,ops=[operation("Process",50,0)])],one,sources=bare,workers=1), {}),
++        "both": (both, {}),
++        "prohibited": (both, {"allow_add_machines":False}),
++        "machine_cap": (partial, {"machine_cap":2}),
++        "operator_cap": (both, {"operator_cap":1}),
++        "scrap": (build([station("prep",2,ops=[operation("Process",15,0)],scrap_rate=25)],
++                        one,sources=[{**source(rate=0),"batch_size":2}],workers=1), {}),
++        "shared": (shared, {}),
++    }
++
++
++def independent_minimum(layout, weights):
++    """Enumerate cheap integer allocations ourselves and simulate all of them."""
++    options = []
++    for slots in product(range(1, 4), repeat=len(layout["stations"])):
++        machines = sum(n for n,s in zip(slots,layout["stations"]) if s["has_machine"])
++        for workforce in range(4):
++            if workforce < max(o["operators_required"] for s in layout["stations"] for o in s["operations"]):
++                continue
++            model = Layout.model_validate({**layout, "applied_operator_count":workforce,
++                                          "stations":[{**s,"num_machines":n} for s,n in zip(layout["stations"],slots)]})
++            samples = [run_simulation(model,SimulationConfig(**{**settings(600),"seed":seed})) for seed in TEST_SEEDS]
++            if all(r.throughput >= 80 and all(l.throughput >= (l.target_throughput or 0) for l in r.lines)
++                   and all(sm.utilization <= 85.15 for sm in r.stations) for r in samples):
++                options.append(weights[0] * workforce + weights[1] * machines)
++    return min(options)
++
++
++@pytest.mark.parametrize("case",examples())
++def test_400_to_600_with_apply_replay(case):
++    layout, flags = deepcopy(examples()[case])
++    original = deepcopy(layout)
++    with TestClient(app) as client:
++        old = post(client,"run",layout,settings(400))
++        fresh = post(client,"run",layout,settings(600))
++        result = post(client,"optimize",layout,settings(600),constraints=flags)
++        assert old["target_throughput"] == pytest.approx(53.333333)
++        assert fresh["target_throughput"] == 80
++        assert result["before_metrics"]["throughput"] == fresh["throughput"]
++        assert result["before_metrics"]["source_raw_rates"] == fresh["source_raw_rates"]
++        assert result["demand_checks"][0]["target_units_per_hour"] == 80
++        assert layout == original
++
++        proposed = result["proposed_layout"]
++        if case in ("prohibited","operator_cap"):
++            assert proposed is None
++            assert result["demand_checks"][0]["attainment"] == "shortfall"
++            print(case, old["throughput"], fresh["throughput"], "no proposal", result["demand_checks"][0])
++            return
++
++        assert proposed is not None, result["message"]
++        for seed in TEST_SEEDS:
++            replay = post(client,"run",proposed,{**settings(600),"seed":seed})
++            if seed == TEST_SEEDS[0]:
++                assert replay["throughput"] == result["after_metrics"]["throughput"]
++            assert replay["total_operators"] == proposed["applied_operator_count"]
++            assert [s["num_machines"] for s in proposed["stations"]] == [s.num_machines for s in Layout.model_validate(proposed).stations]
++            if case == "machine_cap":
++                assert replay["throughput"] > fresh["throughput"] and replay["throughput"] < 80
++            elif case != "scrap":
++                assert replay["throughput"] >= 80, (case,seed,replay["throughput"])
++        if case == "both":
++            expected_nominal = sum(3600 * s["num_machines"] / sum(o["cycle_time"] for o in s["operations"])
++                                   for s in proposed["stations"])
++            assert replay["nominal_serial_rate"] == expected_nominal >= replay["throughput"]
++            assert not any(r["element_id"] == "line_ceiling" for r in replay["recommendations"])
++        assert [s["arrival_rate"] for s in proposed["sources"]] == [s["arrival_rate"] for s in layout["sources"]]
++        if case == "machine_cap":
++            assert sum(s["num_machines"] for s in proposed["stations"]) <= flags["machine_cap"]
++            assert result["demand_checks"][0]["attainment"] == "shortfall"
++        elif case == "rebalance":
++            assert any(item["kind"] == "operation_move" for item in result["change_list"])
++            assert sum(s["num_machines"] for s in proposed["stations"]) == sum(s["num_machines"] for s in layout["stations"])
++        elif case == "scrap":
++            q = fresh["source_raw_rates"]["feed"]
++            assert q >= 80 / (1 - layout["stations"][0]["scrap_rate"]/100)
++            assert q == result["after_metrics"]["source_raw_rates"]["feed"]
++        else:
++            weights = (1,1)
++            assert proposed["applied_operator_count"] + sum(
++                s["num_machines"] for s in proposed["stations"] if s["has_machine"]
++            ) == independent_minimum(layout,weights)
++            assert all(row["attainment"] == "met" for row in result["demand_checks"])
++        print(case, old["throughput"], fresh["throughput"], result["after_metrics"]["throughput"],
++              proposed["applied_operator_count"], [s["num_machines"] for s in proposed["stations"]],
++              result["demand_checks"])
++
++
++def test_manual_raw_overrides_and_batches_preserve_the_configured_supply():
++    layout = deepcopy(examples()["scrap"][0])
++    layout["sources"][0]["arrival_rate"] = 80
++    with TestClient(app) as client:
++        result = post(client,"run",layout,settings(600))
++        assert result["source_raw_rates"] == {"feed":80}
++        assert 50 < result["throughput"] < 70
++        proposal = post(client,"optimize",layout,settings(600),constraints={})
++    assert proposal["before_metrics"]["source_raw_rates"] == {"feed":80}
++    assert proposal["demand_checks"][0]["attainment"] == "shortfall"
++
++
++def test_partially_automatic_sources_share_residual_and_explicit_line_b_cannot_be_hidden():
++    layout = deepcopy(examples()["shared"][0])
++    layout["stations"][0]["num_machines"] = 4
++    layout["stations"][0]["operations"][0]["cycle_time"] = 8
++    layout["operator_pools"][0]["count"] = 4
++    layout["sources"][0]["arrival_rate"] = 65
++    layout["sources"][1]["arrival_rate"] = 20
++    layout["lines"][0]["target_throughput"] = 40
++    layout["lines"][1]["target_throughput"] = 40
++    with TestClient(app) as client:
++        baseline = post(client,"run",layout,settings(600))
++        result = post(client,"optimize",layout,settings(600),constraints={})
++        assert baseline["throughput"] >= 80
++        assert result["demand_checks"][0]["attainment"] == "met"
++        assert result["demand_checks"][2]["scope"] == "Line B"
++        assert result["demand_checks"][2]["attainment"] == "shortfall"
++
++    # Add an automatic source to the same line. Its residual is 40-20,
++    # despite the factory request and its batch size both being larger.
++    layout["sources"].append({**source("b-extra",0,"b"), "batch_size":3})
++    layout["connections"].append({"id":"extra","source_id":"b-extra","target_id":"prep"})
++    with TestClient(app) as client:
++        run = post(client,"run",layout,settings(600))
++    assert run["source_raw_rates"]["a-in"] == 65
++    assert run["source_raw_rates"]["b-in"] == 20
++    assert 20 <= run["source_raw_rates"]["b-extra"] < 20 + 3 / ((PRODUCTIVE_SECONDS - 300) / 3600)
++    assert [line["target_throughput"] for line in run["lines"]] == [40,40]
++
++
++def test_same_line_automatic_sources_do_not_duplicate_global_demand():
++    layout = deepcopy(examples()["sufficient"][0])
++    layout["sources"].append({**source("second",0),"batch_size":2})
++    layout["connections"].append({"id":"another","source_id":"second","target_id":"prep"})
++    with TestClient(app) as client:
++        loaded = post(client,"run",layout,settings(600))
++    assert 40 <= loaded["source_raw_rates"]["feed"] < 40.14
++    assert 40 <= loaded["source_raw_rates"]["second"] < 40.28
++    assert loaded["throughput"] == pytest.approx(80,abs=.4)
++
++
++if __name__ == "__main__":
++    print(json.dumps({name:{"layout":Layout.model_validate(layout).model_dump(mode="json"),"constraints":flags}
++                      for name,(layout,flags) in examples().items()}))
+diff --git a/backend/tests/optimization/test_full_scope_workflow.py b/backend/tests/optimization/test_full_scope_workflow.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..704cfe4af47839dfe9f266059588104c6212d5a6
+--- /dev/null
++++ b/backend/tests/optimization/test_full_scope_workflow.py
+@@ -0,0 +1,222 @@
++"""Synthetic fixtures and real /run → /optimize → /run round trips."""
++import json
++from copy import deepcopy
++from pathlib import Path
++
++import pytest
++from fastapi.testclient import TestClient
++
++from app.main import app
++from app.optimization import resource_search
++from app.simulation.models import Layout
++
++ROOT = Path(__file__).resolve().parents[3]
++PREFIX = "/api/v1/operations-assistant/simulator"
++CONFIG = {"duration_seconds": 3600, "warmup_seconds": 600, "seed": 12345,
++          "target_throughput": 60, "takt_time": 60}
++
++
++def operation(name, seconds=15, workers=1):
++    return {"name": name, "cycle_time": seconds, "operators_required": workers}
++
++
++def station(sid, machines=2, equipped=True, ops=None, lines=(), **settings):
++    return {"id": sid, "name": sid.title(), "x": 200, "y": 170, "cycle_time": 15,
++            "num_machines": machines, "has_machine": equipped, "operators_required": 1,
++            "operations": [operation("Process")] if ops is None else ops,
++            "line_ids": list(lines), "variability": 0, **settings}
++
++
++def source(sid="feed", rate=60, line=None, **settings):
++    return {"id": sid, "name": sid.title(), "x": 50, "y": 170, "arrival_rate": rate,
++            "batch_size": 1, "variability": 0, "line_id": line, **settings}
++
++
++def sink(sid="done", line=None):
++    return {"id": sid, "name": sid.title(), "x": 580, "y": 170, "line_id": line}
++
++
++def build(stations, edges, *, sources=None, sinks=None, buffers=None, lines=None, workers=4):
++    return {"schema_version":3, "sources":sources or [source()], "sinks":sinks or [sink()],
++            "stations":stations, "buffers":buffers or [], "lines":lines or [],
++            "operator_pools":[{"id":"labor", "name":"Shift team", "count":workers, "x":40, "y":45}],
++            "connections":[{"id":f"edge-{n}", "source_id":a, "target_id":b, **(extra[0] if extra else {})}
++                           for n,(a,b,*extra) in enumerate(edges)]}
++
++
++def cases():
++    serial = json.loads((ROOT / "docs/optimization-study/samples/serial-canning.json").read_text())
++    serial["operator_pools"] = []
++    path = [("feed","prep"), ("prep","pack"), ("pack","done")]
++    split = [("feed","prep"), ("prep","left"), ("prep","right"), ("left","done"), ("right","done")]
++    lines = [{"id":"a", "name":"Line A", "target_throughput":30, "priority":0},
++             {"id":"b", "name":"Line B", "target_throughput":30, "priority":1}]
++    feeds = [source("feed-a",30,"a"),source("feed-b",30,"b")]
++    exits = [sink("done-a","a"),sink("done-b","b")]
++    shared = [("feed-a","prep-a"),("feed-b","prep-b"),("prep-a","shared"),("prep-b","shared"),
++              ("shared","done-a"),("shared","done-b")]
++    def shared_case(schedule):
++        return build([station("prep-a",lines=["a"]),station("prep-b",lines=["b"]),
++                      station("shared",lines=["a","b"],shared_schedule=schedule)],
++                     shared,sources=feeds,sinks=exits,lines=lines)
++
++    return {
++        "A": serial,
++        "B": build([station("prep", equipped=False), station("pack", equipped=False)], path),
++        "C": build([station("prep",ops=[operation("Load",10),operation("Heat",18,0)]), station("pack")], path),
++        "D": build([station("prep",ops=[]),station("pack",ops=[])],path),
++        "E": build([station("prep",split_mode="either"),station("left"),station("right")],split),
++        "F": build([station("prep",split_mode="all"),station("left"),station("right"),station("merge")],
++                   [*split[:3],("left","merge"),("right","merge"),("merge","done")]),
++        "G": build([station("prep-a",lines=["a"]),station("prep-b",lines=["b"])],
++                   [("feed-a","prep-a"),("feed-b","prep-b"),("prep-a","done-a"),("prep-b","done-b")],
++                   sources=feeds,sinks=exits,lines=lines),
++        "H": shared_case("fcfs"),
++        "I-round-robin": shared_case("round_robin"),
++        "I-priority": shared_case("priority"),
++        "J": build([station("prep-a",lines=["a"]),station("prep-b",lines=["b"])],
++                   [("feed-a","buffer",{"transport_mode":"conveyor","distance":3,"speed":1}),
++                    ("buffer","prep-a"),("feed-b","prep-b"),("prep-a","done-a"),("prep-b","done-b")],
++                   buffers=[{"id":"buffer","name":"Incoming","x":100,"y":170,"capacity":8,"line_id":"a"}],
++                   sources=feeds,sinks=exits,lines=lines),
++        "O": build([station("prep",reliability=95,scrap_rate=0.03,setup_time=2,ops=[operation("Prep",10)]),
++                     station("pack")], path, sources=[{**source(rate=72), "batch_size":2,"variability":0.15}]),
++    }
++
++
++def tradeoff_case():
++    return build([
++        station("prep", ops=[operation("Load",20), operation("Automatic dwell",35,0)]),
++        station("pack", ops=[operation("Pack",23)]),
++    ], [("feed","prep"), ("prep","pack"), ("pack","done")],
++        sources=[{**source(rate=60), "batch_size":2}])
++
++
++@pytest.mark.parametrize("weights, expected", [
++    ((1,1), (1,3)), ((3,1), (1,3)), ((1,3), (2,2)),
++])
++def test_objective_actually_changes_the_staffing_machine_tradeoff(weights, expected):
++    layout = tradeoff_case()
++    with TestClient(app) as client:
++        result = post(client,"optimize",layout, constraints={
++            "operator_weight":weights[0], "machine_weight":weights[1],
++            "utilization_ceiling":0.95,
++        })
++        assert result["verification"] == "resource_search", result["message"]
++        candidate = result["proposed_layout"]
++        assert (candidate["applied_operator_count"], sum(s["num_machines"] for s in candidate["stations"])) == expected
++        assert post(client,"run",candidate)["throughput"] == 60
++        print("L", weights, expected, result["after_metrics"]["throughput"])
++
++
++def optimization_settings(case, layout):
++    locks = [{"operation":f"{s['id']} {i}", "station_id":s["id"]}
++             for s in layout["stations"] for i in range(max(1,len(s["operations"])))]
++    constraints = {"locks":locks, "operator_weight":3 if case == "B" else 1,
++                   "machine_weight":3 if case in ("A","D") else 1,
++                   "utilization_ceiling":0.85, "allow_add_machines":False}
++    if case == "A":
++        constraints["locks"] = [lock for lock in locks if lock["operation"] != "fill 2"]
++    return constraints
++
++
++def post(client, endpoint, layout, config=CONFIG, **kwargs):
++    response = client.post(f"{PREFIX}/{endpoint}",json={"layout":layout,"config":config,**kwargs})
++    assert response.status_code == 200, response.text
++    return response.json()
++
++
++@pytest.mark.parametrize("case", cases())
++def test_operational_roundtrip(case):
++    layout = cases()[case]
++    initial = deepcopy(layout)
++    args = {**CONFIG, "target_throughput":50, "takt_time":72} if case == "O" else CONFIG
++    constraints = optimization_settings(case, layout)
++    if case == "O":
++        constraints.update(machine_cap=2, operator_cap=2, per_station_machine_limit=1)
++    with TestClient(app) as client:
++        baseline = post(client,"run",layout,args)
++        result = post(client,"optimize",layout,args,constraints=constraints)
++        assert result["status"] in {"optimal","feasible_timeout"}, result["message"]
++        assert result["paired_runs"] == 3
++        candidate = result["proposed_layout"]
++        applied = post(client,"run",candidate,args)
++    assert layout == initial
++    assert candidate["applied_operator_count"] == applied["total_operators"]
++    assert applied["throughput"] == result["after_metrics"]["throughput"]
++    assert baseline["throughput"] == result["before_metrics"]["throughput"]
++    assert applied["throughput"] >= baseline["throughput"] * 0.995
++    assert [line["throughput"] for line in applied["lines"]] == [line["throughput"] for line in result["after_metrics"]["lines"]]
++    assert Layout.model_validate(layout).connections == Layout.model_validate(candidate).connections
++    if case != "A":
++        assert [s.operations for s in Layout.model_validate(candidate).stations] == [s.operations for s in Layout.model_validate(initial).stations]
++        assert result["optimality_gap_pct"] is None
++        assert applied["total_operators"] < baseline["total_operators"]
++    for i, s in enumerate(candidate["stations"]):
++        assert s["shared_schedule"] == initial["stations"][i].get("shared_schedule","fcfs")
++    if case == "B":
++        assert applied["total_operators"] == 1
++        assert not any(c["kind"] == "machine_delta" for c in result["change_list"])
++    if case == "A":
++        assert result["verification"] == "serial_milp" and [s["num_machines"] for s in candidate["stations"]] == [1,1]
++    print(case, baseline["throughput"], applied["throughput"], baseline["total_operators"], applied["total_operators"],
++          [s["num_machines"] for s in candidate["stations"]], result["status"])
++
++
++def test_parallel_workers_cannot_be_saved_at_the_cost_of_demand():
++    layout = cases()["F"]
++    for s in layout["stations"]:
++        s["operations"] = [operation("Work",40 if s["id"] in {"left","right"} else 8)]
++    with TestClient(app) as client:
++        before = post(client,"run",layout)
++        reduced = post(client,"run",{**layout,"applied_operator_count":1})
++        assert reduced["throughput"] < before["throughput"]
++        result = post(client,"optimize",layout,constraints={"operator_cap":1})
++    assert result["proposed_layout"] is None
++
++
++def test_underdemand_baseline_can_add_capacity_instead_of_cutting_service():
++    layout = build([station("prep", machines=1, ops=[operation("Prepare",50)]),
++                    station("pack", machines=1, ops=[operation("Pack",40)])],
++                   [("feed","prep"), ("prep","pack"), ("pack","done")], workers=1)
++    with TestClient(app) as client:
++        baseline = post(client, "run", layout)
++        result = post(client, "optimize", layout, constraints={"allow_add_machines":True, "machine_cap":4})
++        assert result["proposed_layout"] is not None, result["message"]
++        after = post(client, "run", result["proposed_layout"])
++    assert baseline["throughput"] < 60 <= after["throughput"]
++    assert after["total_operators"] > baseline["total_operators"]
++    assert sum(s["num_machines"] for s in result["proposed_layout"]["stations"]) <= 4
++    print("Demand recovery", baseline["throughput"], after["throughput"])
++
++
++def test_complex_precedence_and_pool_caps_do_not_change_the_input():
++    layout = cases()["G"]
++    with TestClient(app) as client:
++        result = post(client, "optimize", layout, constraints={
++            "precedence":[{"before":"prep-a 0", "after":"prep-b 0"}],
++        })
++        assert result["status"] == "validation_failed" and "Cannot guarantee" in result["message"]
++        result = post(client, "optimize", layout, constraints={
++            "locks":[{"operation":"prep-a 0", "station_id":"prep-b"}],
++        })
++        assert result["status"] == "infeasible" and result["binding_category"] == "locks"
++        layout["stations"][0]["operations"][0]["operators_required"] = 2
++        result = post(client, "optimize", layout, constraints={"operator_cap":1})
++        assert result["status"] == "infeasible" and result["binding_category"] == "operator_cap"
++    assert result["proposed_layout"] is None
++
++
++def test_budget_expiry_has_no_unverified_result(monkeypatch):
++    monkeypatch.setattr(resource_search, "CANDIDATE_LIMIT", 0)
++    with TestClient(app) as client:
++        result = post(client,"optimize",cases()["C"],constraints={"operator_weight":3})
++    assert result["status"] == "no_feasible_timeout"
++    assert result["optimality_gap_pct"] is None and result["proposed_layout"] is None
++
++if __name__ == "__main__":
++    import sys
++
++    examples = {**cases(), "L": tradeoff_case()}
++    json.dump({key: Layout.model_validate(layout).model_dump(mode="json")
++               for key, layout in examples.items()}, sys.stdout)
+diff --git a/backend/tests/optimization/test_no_gurobipy_production.py b/backend/tests/optimization/test_no_gurobipy_production.py
+index 0e08f313ddcfa5a0ba5b3499ddb8b4ae9f2a9a86..6cfa054c11e3f2db43a6b593529fdcf9c29af481 100644
+--- a/backend/tests/optimization/test_no_gurobipy_production.py
++++ b/backend/tests/optimization/test_no_gurobipy_production.py
+@@ -40,25 +40,6 @@ from app.simulation.models import (
+ )
+ 
+ 
+-class _Constraints:
+-    """Minimal duck-typed constraints object with current-layout defaults.
+-
+-    Mirrors the shape build_model reads: caps left as None so the builder uses
+-    safe current-layout defaults, no precedence or locks, machines allowed, and
+-    unit objective weights. A zero-edit run against a comfortably feasible
+-    layout, so the solve returns a proposal rather than infeasible.
+-    """
+-
+-    operator_cap = None
+-    machine_cap = None
+-    per_station_machine_limit = None
+-    allow_add_machines = True
+-    precedence = []
+-    locks = []
+-    operator_weight = 1.0
+-    machine_weight = 1.0
+-
+-
+ def _small_feasible_layout() -> Layout:
+     """A small single-line layout: source -> st-a -> st-b -> sink.
+ 
+@@ -122,7 +103,7 @@ def test_importing_service_and_solver_does_not_import_gurobipy():
+     assert "gurobipy" not in sys.modules
+ 
+ 
+-def test_full_pulp_solve_does_not_import_gurobipy():
++def test_full_pulp_solve_does_not_import_gurobipy(monkeypatch):
+     """A full run_optimize PuLP/CBC solve never imports gurobipy (Req 5.7).
+ 
+     Builds a small feasible single-line layout, confirms it models cleanly, then
+@@ -131,8 +112,20 @@ def test_full_pulp_solve_does_not_import_gurobipy():
+     sys.modules: production never touches the Gurobi backend.
+     """
+     layout = _small_feasible_layout()
+-    constraints = _Constraints()
++    from app.routers.simulator import OptimizeConstraints
++    from app.optimization import study_solver
++
++    constraints = OptimizeConstraints()
+     config = SimulationConfig()
++    calls = []
++    solve = study_solver.solve
++
++    def observe(*args, **kwargs):
++        result = solve(*args, **kwargs)
++        calls.append(result["status"])
++        return result
++
++    monkeypatch.setattr(study_solver, "solve", observe)
+ 
+     # Sanity check: the model builds and the solve path is the feasible branch,
+     # so this test exercises a genuine full PuLP solve rather than an early exit.
+@@ -142,9 +135,8 @@ def test_full_pulp_solve_does_not_import_gurobipy():
+     # Drop any stray import so the assertion reflects only this run.
+     sys.modules.pop("gurobipy", None)
+ 
+-    result = run_optimize(layout, constraints, config)
++    run_optimize(layout, constraints, config)
++    assert calls == ["optimal"]
+ 
+-    # The run exercised a real solve (not infeasible, not a zero-line reject).
+-    assert result.status in ("optimal", "feasible_timeout")
+     # The production PuLP/CBC path never imports gurobipy (Req 5.7).
+     assert "gurobipy" not in sys.modules
+diff --git a/backend/tests/optimization/test_serial_service_acceptance.py b/backend/tests/optimization/test_serial_service_acceptance.py
+index 1b61782151bf87e27b315f045f530e4615e2d225..8a9c60d22219803967c8a21474a0ab9c5f4d458f 100644
+--- a/backend/tests/optimization/test_serial_service_acceptance.py
++++ b/backend/tests/optimization/test_serial_service_acceptance.py
+@@ -64,8 +64,8 @@ def test_real_route_balances_conserves_and_preserves_review_only():
+     assert [[o["name"] for o in s["operations"]] for s in proposal["stations"]] == [
+         ["Dose", "Fill"], ["Seal", "Pack"]]
+     assert ops(proposal) == ops(frozen)
+-    assert all(c["kind"] != "operator_delta" for c in response["change_list"])
+-    for key in frozen.keys() - {"stations"}:
++    assert [c["delta"] for c in response["change_list"] if c["kind"] == "operator_delta"] == [-4]
++    for key in frozen.keys() - {"stations", "applied_operator_count"}:
+         assert proposal[key] == frozen[key]
+     for current, candidate in zip(frozen["stations"], proposal["stations"]):
+         assert current.keys() == candidate.keys()
+@@ -77,7 +77,6 @@ def test_real_route_balances_conserves_and_preserves_review_only():
+ @pytest.mark.parametrize(("change", "status"), [
+     ({"machine_cap": 1}, "infeasible"),
+     ({"per_station_machine_limit": 0}, "infeasible"),
+-    ({"operator_cap": 3}, "infeasible"),
+     ({"locks": [{"operation": "fill 2", "station_id": "outside"}]}, "validation_failed"),
+     ({"locks": [{"operation": "fill 2", "station_id": s} for s in ["fill", "pack"]]}, "validation_failed"),
+     ({"precedence": [{"before": "no such task", "after": "pack 0"}]}, "validation_failed"),
+@@ -102,7 +101,7 @@ def test_topological_order_for_tasks_remaining_on_same_station():
+ 
+ 
+ @pytest.mark.parametrize("case", ["branch", "manual", "hybrid", "flat", "shared"])
+-def test_unsupported_layout_still_simulates(case):
++def test_general_layout_still_simulates_and_can_optimize(case):
+     layout = sample("branch" if case == "branch" else "serial")
+     if case == "manual":
+         layout["stations"][0]["has_machine"] = False
+@@ -118,9 +117,9 @@ def test_unsupported_layout_still_simulates(case):
+         layout["stations"][0]["line_ids"] = ["L1", "L2"]
+     assert post(request(layout), "validate")["valid"]
+     assert post(request(layout), "run")["throughput"] > 0
+-    result = post(request(layout))
+-    assert result["status"] == "validation_failed" and result["message"]
+-    assert result["proposed_layout"] is None
++    result = post(request(layout, precedence=[], operator_cap=3))
++    assert result["status"] == "feasible_timeout" and result["verification"] == "resource_search"
++    assert result["proposed_layout"]["applied_operator_count"] <= 3
+ 
+ 
+ def test_labor_pool_resolution_and_upper_limits():
+@@ -151,7 +150,9 @@ def test_reject_partial_incumbent_before_proposing(monkeypatch):
+ 
+ def test_timed_out_without_incumbent_has_no_proposal(monkeypatch):
+     monkeypatch.setattr(study_solver, "solve", lambda *a, **k: {"status": "no_feasible_timeout"})
+-    result = post(request())
++    payload = request()
++    payload["config"]["operator_count"] = 0
++    result = post(payload)
+     assert result["status"] == "no_feasible_timeout" and result["proposed_layout"] is None
+ 
+ 
+@@ -161,6 +162,6 @@ def test_verified_timeout_keeps_uncertified_gap(monkeypatch, gap):
+         "status": "feasible_timeout", "machines": [1,1],
+         "assignment": {"fill 0":0, "fill 1":0, "fill 2":1, "pack 0":1}, "gap_pct":gap,
+     })
+-    result = post(request())
++    result = post(request(locks=[]))
+     assert result["status"] == "feasible_timeout" and result["optimality_gap_pct"] == gap
+     assert result["proposed_layout"] is not None
+diff --git a/docs/optimization-study/DEMAND_EXPANSION_VERIFICATION.md b/docs/optimization-study/DEMAND_EXPANSION_VERIFICATION.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..e1f402ece65adb273ee28f2a7a16a56ca9e48532
+--- /dev/null
++++ b/docs/optimization-study/DEMAND_EXPANSION_VERIFICATION.md
+@@ -0,0 +1,64 @@
++# Demand-increase planning verification
++
++## Design and formulation
++
++For daily demand $D$, shifts per day $j$, scheduled shift seconds $h$, and break seconds $b$, productive seconds per day are $N=j(h-b)$. The finished-good rate is $Q=3600D/N$ and takt is $T=N/D$. A run uses one productive shift as its observation horizon. In this test, $N=27,000$ seconds. The 400-to-600 change raises $Q$ from $53.33$ to $80$ good units/hour and changes takt from $67.5$ to $45$ seconds. The two endpoints receive the same layout, target, takt, and run duration. A scenario or layout edit invalidates old proposals.
++
++A configured line target is an independent service requirement. The remaining factory demand is apportioned once among source-bearing lines without explicit demand. When every line has an explicit target and their sum is below the factory target, any additional automatic feed is apportioned to lines with automatic sources. Explicit line commitments remain the service minima. When the inputs provide no mix, splitting the remaining requirement equally is a documented assumption.
++
++Within a line, an explicit source rate $a_s$ is raw units/hour. Its estimated contribution is $a_s y_s$, where $y_s$ is the estimated quality yield. Divide the residual good demand among the line's automatic sources. For a source assigned $g_s$ good units/hour, automatic raw feed before batch rounding is
++
++$$
++a_s = \frac{g_s + 2\sqrt{g_s(1-y_s)/H}}{\max(y_s,0.02)}
++$$
++
++Here $H$ is the observed hours after warmup. The square-root term is a planning allowance for scrap, and carries no coverage guarantee. For a serial route, $y_s$ is the product of its station yields. For complex routes, the planner uses the product of yields of distinct reachable stations, including possible alternatives. This intentionally errs toward supplying more in uncertain routes. The actual simulator decides routing, contention, and how many units are finished. Automatic feed rounds up to whole batches for the observation interval, with a bounded 20,000 raw units/hour allowance per source when there is a configured demand. The engine schedules $a_s/b_s$ batch events/hour for batch size $b_s$. Positive overrides retain the entered value. Earlier builds accidentally multiplied positive overrides by batch size. If a model relied on the old event-rate behavior with batches, translate its old event rate to raw units/hour by multiplying by batch size.
++
++For each candidate, the existing discrete-event engine runs three paired seeds at the new input. Each line and the factory total retain baseline throughput within the documented 0.5% sampling allowance. A target within one completed unit of the point estimate has its own review status. The review marks a scope as met when its measured rate reached target in every screened run.
++
++For an under-demand factory, candidates rank first by aggregate normalized shortfall across the screened factory and line targets, then by the number of targets still short at measurement resolution. Resource preferences, task moves and slot changes break ties. The three balances remain 1:1, 3:1 and 1:3 for shared workers and physical machines. Labor and physical equipment can increase, and manual parallel slots remain processing capacity rather than equipment. Eligible, explicitly released serial tasks can rebalance using the cumulative-precedence MILP. General capacity alternatives retain the fixed network topology. A target-meeting plan or savings proposal retains the headroom protection. A validated best-effort plan may use more of the current headroom while still undershooting demand. The review explicitly flags any such utilization trade-off and the remaining shortfall. Machine and staffing caps remain hard in both cases.
++
++The search evaluates up to 64 resource vectors within a 45-second interactive deadline, using the existing per-replication event budget and a capped CBC solve. Unless explicit restrictions apply first, it can probe up to 16 additional slots per station and 32 extra workers above the starting staffing level or minimum operation crew, whichever is larger. The search probes individual changes, coordinated changes, larger bounded increases and reductions from verified candidates. It returns the least-cost validated alternatives it found subject to the service ranking. Only the serial subproblem produces a formal MILP bound. Three seeds establish the reported simulation evidence for these cases.
++
++## Acceptance matrix
++
++All rows use one eight-hour shift with a 30-minute break. Throughput is good units/hour. The two middle rate columns compare the unchanged factory under the old and new demand. The last rate is a fresh Run Simulation after Apply ran at the new demand.
++
++| Fixture | At 400/day | Current at 600/day | After Apply at 600/day | Result |
++| --- | ---: | ---: | ---: | --- |
++| Sufficient | 53.4 | 80.1 | 80.1 | Current resources were sufficient. Equipment and worker savings qualified. |
++| Rebalance | 53.4 | 73.5 | 80.1 | Eligible task move restored service with the same installed machine count. |
++| Workers only | 53.4 | 66.7 | 80.1 | Shared pool increased 1 → 2. Manual slots stayed fixed. |
++| Machines only | 53.4 | 72.0 | 80.1 | Physical equipment increased 1 → 2. An unused operator was released. |
++| Both | 53.4 | 72.0 | 80.1 | Shared workers and physical equipment both increased 1 → 2. |
++| Machine addition off | 53.4 | 72.0 | — | No permitted change improved the screened output. The 8.0 shortfall is displayed. |
++| Machine cap | 53.4 | 56.4 | 72.0 | Best effort adds one worker within the two-machine cap. The review shows an 8.0 shortfall and a utilization warning. |
++| Operator cap | 53.4 | 72.0 | — | The one-worker cap prevented a verified improvement. The 8.0 shortfall is displayed. |
++| Scrap and batches | 52.9 | 81.0 | 81.0 | Automatic raw feed exceeded the 80 good-unit target. An explicit 80 raw units/hour remained 80 with batch size two and was shown to fall short in a separate run. |
++| Shared workstation | 53.4 | 72.0 | 80.1 | Equipment and workforce increased while each line satisfied its independent 35 or 45 good-unit target. |
++
++Additional tests verify that multiple automatic sources share one facility allocation, automatic feed fills the residual after a positive override, and factory output above 80 cannot conceal a shortfall on another line. Instead of hard-coding resource allocations, the small deterministic cases independently enumerate allocations and simulate their weighted costs across all three seeds. The rebalancing case verifies that all existing stations remain equipped, the machine count does not increase, and an eligible task moves with precedence intact. The browser workflow checks applied staffing and slots against the exact simulation replay and confirms the original inputs after Discard. The post-Apply line-ceiling diagnostic now uses the active parallel slots on a mandatory serial path.
++
++## Reproduce
++
++With pinned backend and frontend dependencies installed, run from the repository root.
++
++```sh
++(cd backend && python -m pytest -q)
++(cd frontend && npm test && npm run build)
++(cd backend && python -m tests.optimization.test_demand_expansion > /tmp/forgeyi-demand.json)
++(cd backend && python -m tests.optimization.test_full_scope_workflow > /tmp/forgeyi-full-scope.json)
++python -m uvicorn --app-dir backend app.main:app --host 127.0.0.1 --port 8000
++```
++
++With FastAPI running, run the second block in a separate terminal.
++
++```sh
++cd frontend
++FORGEYI_E2E_API=http://127.0.0.1:8000 \
++FORGEYI_E2E_FIXTURES=/tmp/forgeyi-full-scope.json \
++FORGEYI_E2E_DEMAND=/tmp/forgeyi-demand.json \
++FORGEYI_E2E_TRACE_DIR=/tmp/forgeyi-demand-traces npm test -- FullScopeWorkflow.test.jsx
++```
++
++The archive includes the prebuilt private preview, actual test output, synthetic data, recorded API/UI replay traces and a separate academic benchmark rerun. A–D source code, input data and the original academic results remain separate from product planning. The recovery revision applies locally on the review branch only.
+diff --git a/docs/optimization-study/FULL_SCOPE_DESIGN.md b/docs/optimization-study/FULL_SCOPE_DESIGN.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..bd39a8f0c572efbb4f783a9616c9d9f74574c5f9
+--- /dev/null
++++ b/docs/optimization-study/FULL_SCOPE_DESIGN.md
+@@ -0,0 +1,21 @@
++# Auto Optimization engineering design
++
++Baselines: public 0694769e2ec76d23e6a92dff2eaa3d1adf513737, private site v68 fbe14d24ed7a30c9ea05e620f6bf04d0847e7687. Baseline simulator frontend 153 tests, backend 106 tests. The review branch starts at the public release built from that private source. The later controls-only patch is excluded.
++
++| Decision | Automated serial | Manual, hybrid, flat, branching, shared or multiple lines |
++| --- | --- | --- |
++| Integer parallel slots per station | CBC assignment proposal plus resource search | Resource search, tasks remain at their station |
++| Integer global operator capacity | Resource search | Resource search using the simulator's existing shared pool |
++| Operation movement | Explicitly released tasks when the available station type is compatible, with cumulative precedence and nonempty stations | Same-station ordering may change under an explicit DAG. Interstation moves fixed. |
++| Route and performance | Existing simulator | Existing simulator with either/all routing, merge, transport, priority and line identity |
++| Evidence | A–D remain separately executable. Model proof applies only to its deterministic subproblem. | Bounded candidates and paired simulations. No global gap. |
++
++An optional layout workforce override persists in the same shared context and saved layout as machine counts. Application is one reducer action. Simulation precedence is explicit request config, applied layout workforce, existing pools, implied requirement. Pool edits clear the applied override. Multiple existing pools continue to represent fungible shared capacity. Labor requirements belong to operations and are conserved. Station slots are physical machines only where the station has equipment.
++
++Facility caps are hard. Layouts with an active limit never silently receive a larger proposed limit. Resource choices use existing objective weights (1:1, 3:1, 1:3) with physical machines and workers as count units. Task movements and slot changes break ties. Throughput is checked against measured baseline and available facility/line targets on paired samples. Under-target layouts are ranked by gap reduction before resource cost. Where visit rates depend on candidate resources, the simulator supplies actual workloads and throughput. The utilization ceiling screens measured busy share in general layouts and provides a deterministic takt-based capacity constraint in the serial MILP. Routing, availability, setup and queue effects remain in the simulator.
++
++## Demand-increase acceptance extension
++
++The Factory Simulator settings compute productive seconds per day as shifts per day × (shift seconds − break seconds). Daily demand is good finished units. It defines both takt and target throughput. Run Simulation and Auto-Optimize send that same scenario configuration and preserve source inputs. The backend derives effective raw feed for both. A demand or layout change invalidates earlier proposals. Apply persists the new resource counts and leaves the scenario inputs and source overrides available for the next run.
++
++The optimizer resimulates the current factory at the new target before ranking any proposal. Small coordinated capacity increases and larger bounded probes supplement existing savings candidates and eligible task rebalancing. Facility and per-line service take priority over weighted workforce and machine cost. Each scale of search obeys operator caps, machine caps, per-station limits and the machine-addition switch. Without an explicit tighter limit, the interactive search can consider 16 extra processing slots per station and 32 extra concurrent workers above its staffing baseline. Best-effort improvements retain a visible residual shortfall. See [the 400-to-600 acceptance matrix](DEMAND_EXPANSION_VERIFICATION.md).
+diff --git a/docs/optimization-study/FULL_SCOPE_VERIFICATION.md b/docs/optimization-study/FULL_SCOPE_VERIFICATION.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..2c6b657f0cd8d7ce83362c48a40e4357549a1e46
+--- /dev/null
++++ b/docs/optimization-study/FULL_SCOPE_VERIFICATION.md
+@@ -0,0 +1,120 @@
++# FORGEYI Auto Optimization recovery
++
++The review branch is `forgeyi/auto-opt-full-scope`. Its parent is the December 5 public release `0694769e2ec76d23e6a92dff2eaa3d1adf513737`. The hosted private Site's latest source is v68, `fbe14d24ed7a30c9ea05e620f6bf04d0847e7687`. The public parent includes that interface, the December 5 solver, and Pages packaging. The recovery branch starts there. The subsequent controls-only patch is excluded.
++
++## Confirmed causes and corrections
++
++| Released behavior | Correction | Evidence |
++| --- | --- | --- |
++| Everything was routed through the automated serial MILP | Dispatch to simulation-based resource search for any valid network with evaluable demand or arrival rates. Also generate strong MILP candidates on supported serial routes. | Cases A–J and O returned verified, applicable proposals through the API and the actual React workflow. |
++| Two focus buttons were disabled and the underlying solver could only vary machines | Bind the three choices to labor and physical machine weights of 1:1, 3:1 and 1:3. Use one score to compare resource candidates. | On the same target-60 trade-off case, operators and balanced find one worker with three machines. The machine focus finds two workers with two machines. |
++| A station-level operator adjustment could disappear on the next run | Store the simulated global workforce on the applied layout and send it on later requests. Apply performs one layout update. | Discard reproduced the original request exactly. Manual and automated cases navigated away and back after Apply. The next requests and simulator responses had the verified workforce and counts. |
++| A serial station rank is unsafe across alternative routes, multiple products or shared work | Fix task stations in the general model. Check explicit interstation precedence through route dominance and compatible line membership. Stable topological order applies within each station. | Dedicated-line precedence and locking conflicts yield a clear rejection without a proposal. Branch, merge and shared schedule fixtures conserve the graph. |
++| Flat stations were rejected, and manual parallel processing slots could be mistaken for physical machines | Flat fallback executes exactly as it does in the simulator. Count machines only at equipped stations. Review labels manual slots separately. | Cases B and D run, optimize, apply and run again without adding synthetic tasks or counting manual slots as equipment. |
++| Single paired run and a plant-wide number could hide unstable results or a line-specific loss | Screen three seed pairs at the facility and line levels. Check observed duty and availability. No global gap on resource search. | Shared dispatch cases, exact per-line replay assertions, fan-out contention, hard caps and limit injection tests. |
++| Finite observation windows could make an exactly paced line appear fractionally below target | Allow at most one completion plus reporting rounding, capped at 1% of the target. Keep the independent 99.5% baseline bound. | The 8-hour React and browser exercises for dedicated and shared lines now return verified proposals. |
++| Previous proposal could remain visible after changing submitted settings | Clear the proposal when committed settings change. Suspend the settings only during the run. | Changed the focus and ran all three in the same browser without reopening the simulator. No layout is written until Apply. |
++
++## General model and exact implemented decision rules
++
++For each existing workstation, choose integer slots $1 <= m_s <= U_s$. Let $H$ be equipped stations. Physical machines total $M = sum(m_s for s in H)$. At manual stations, $m_s$ is parallel processing capacity in the simulator. The optional machine cap enforces $M <= K_M$. The per-station machine cap and no-add flag apply to equipped stations. The search tries finite reductions and, on unmet demand, bounded increases.
++
++The integer $P$ is the simultaneous capacity of the shared labor resource. With fixed per-operation workforce requirements $r_i$, the hard lower bound is $P >= max(r_i)$ and the optional upper bound is $P <= K_P$. Flat cycle-time stations use their native fallback requirements. Total caps of zero retain the legacy no-limit sentinel. A per-station cap of zero makes an equipped station infeasible. A cap-violating baseline is excluded from final recommendations.
++
++With known mixes and fixed routes, station workload in seconds/hour is the sum across lines of (units/hour × visits/unit × processing seconds/visit). Its capacity bound is 3600 × utilization ceiling × availability × slots. Across operations, labor workload is the sum of (executions/hour × seconds/execution × workers), bounded by 3600 × labor utilization ceiling × shared workers. Those aggregate inequalities cannot certify throughput. The general model uses the existing simulator's actual work, timing and dynamic visits. It compares observed busy and downtime shares per station. The positive excess of busy share over utilization ceiling × uptime may not rise more than 0.15 percentage points from the baseline.
++
++On every paired run, factory and individual line rates must each retain at least 99.5% of their baseline value. Where a baseline meets a configured target, the candidate must maintain it within one completion plus reporting precision, capped at 1% of the target. Explicit facility and line targets are evaluated separately. An available takt supplies a target where a corresponding throughput rate is absent. For each positive target, divide the unmet rate (after that precision allowance) by the target. Add across facility and explicit line goals, and average across running seeds. A compliant but under-target baseline requires strict improvement in that shortfall score. The next objective is $c_P P + c_M M$, followed by fewer task moves and smaller slot changes. The three weights are 1:1, 3:1 and 1:3. These are relative weights on counts.
++
++The paired samples use seeds 12345, 17291 and 24107. One pair is displayed as the detailed before/after comparison. Budget: 32 candidate vectors, 45 seconds for the interactive backend search, 400,000 simulator events per optimization run, and up to 15 seconds devoted to CBC. The browser waits up to 60 seconds. A simulated search candidate has a null gap. The existing response status `feasible_timeout` is retained for compatibility and the additive `verification=resource_search` tells the UI to display a bounded verified candidate instead of claiming a time-limit result or an MILP proof. If the search returns nothing verified, the layout is unchanged. Topology, split choices, shared priorities, buffers and transport use the original engine for every evaluation.
++
++## Strong serial subproblem and research
++
++At each permitted destination $s$ for task $i$, $x_{is}$ is a binary assignment indicator. Let $a_i$ denote the original station. Each task is assigned exactly once. Every existing station must remain nonempty. For work content $t_i$, takt $T$, availability $\rho_s$, and utilization ceiling $u$, workstation workload must obey
++
++$$
++\sum_i t_i x_{is} \le u\rho_s Tm_s.
++$$
++
++Machine counts are integer and obey the same optional local/global caps and no-add permission. A lock fixes a task to one station. Releasing a station lock authorizes eligible serial transfers. Older callers omitting the locks field keep their task assignments by default. For each precedence arc $i \to j$ and each station prefix ending at $k$ before the last station, Variant B imposes
++
++$$
++\sum_{s\le k}x_{js} \le \sum_{s\le k}x_{is}.
++$$
++
++CBC minimizes $(n+1)\sum_s m_s+\sum_i\sum_{s\ne a_i}x_{is}$. One machine dominates all possible task moves. The weighted product model has this same machine subproblem when the route is fully automated and the machine weight is positive. Workforce is handled independently by the shared-pool path. Placement and capacity are rechecked independently before simulation. The bound applies to the deterministic subproblem.
++
++Variants C and D retain pair/triple covers: when the sum of task times in a subset $Q$ exceeds the maximum permitted capacity of station $s$, enforce $\sum_{i\in Q} x_{is} \le |Q|-1$. D retains its verified warm start. The A–D source, input data and prior evidence are intact.
++
++## Shared workforce and rollback
++
++Supply precedence is explicit request configuration, applied layout workforce, the sum of explicit pool counts, then the simulator's implied fallback. The frontend's normal Run request sends the applied layout with no config override. Pool count additions/updates/deletions clear the saved override. The original pool definitions and individual per-task worker needs stay intact. Review reports the executed simulator pool before and after. Applied workforce persists across route navigation and saved layout serialization. The API's intentional explicit `config.operator_count` remains available to external callers. When replaying a proposal, omit the old explicit count or supply the selected count.
++
++The review branch and packaged preview are independent of production. To get the original released source, check out `0694769e2ec76d23e6a92dff2eaa3d1adf513737` in a separate worktree. If a later user-approved release needs rollback, revert the recovery commit on the release branch and deploy the revert to both Pages and Render.
++
++## Reproduce the tests
++
++Use Python 3.11/3.12 and Node 24. Install pinned backend dependencies and `npm ci` under frontend. From the repository root:
++
++```sh
++(cd backend && python -m pytest -q -s)
++(cd frontend && npm test && npm run build)
++(cd backend && python -m tests.optimization.test_full_scope_workflow > /tmp/forgeyi-cases.json)
++python -m uvicorn --app-dir backend app.main:app --host 127.0.0.1 --port 8000
++```
++
++With the local API running, in a second terminal:
++
++```sh
++cd frontend
++FORGEYI_E2E_API=http://127.0.0.1:8000 FORGEYI_E2E_FIXTURES=/tmp/forgeyi-cases.json \
++FORGEYI_E2E_TRACE_DIR=/tmp/forgeyi-traces npm test -- FullScopeWorkflow.test.jsx
++```
++
++The React integration exercises the real workflow and API. It replaces the Konva canvas only for jsdom and pins the normal Run request seed at the test's HTTP transport for reproducibility. The private Chromium browser exercises the regular canvas and its ordinary, unseeded Run requests. The API tests print the measured one-hour outputs. The integration trace has the eight-hour fitted cases and original requests, including both Optimize requests and before/after Run payloads. The UI build has the existing large bundled chunk advisory.
++
++To check the academic study independently:
++
++```sh
++python experiments/optimization_study/run_experiments.py \
++  --directory experiments/optimization_study/data \
++  --output /tmp/forgeyi-recovery-study --limit 20
++```
++
++## Acceptance matrix
++
++The table reports the seed-12345 eight-hour React/API replay. Each row includes Discard, re-Optimize, Apply and the second measured simulation. The unseeded browser independently exercised the scenario launcher, canvas and review controls. The API responses use physical machine counts only at equipped stations.
++
++| Case | Focus | Units/hour before → after Apply | Workers before → after Apply | Station slots before → after | Result |
++| --- | --- | ---: | ---: | --- | --- |
++| A. Automated serial | Balance both | 60.0 → 60.0 | 0 → 0 | 2, 1 → 1, 1 | Pass · MILP optimal, screened |
++| B. Manual serial | Balance both | 60.0 → 60.0 | 4 → 1 | 2, 2 → 2, 2 | Pass · Verified search |
++| C. Hybrid serial | Balance both | 60.0 → 60.0 | 4 → 1 | 2, 2 → 1, 1 | Pass · Verified search |
++| D. Flat cycle times | Balance both | 60.0 → 60.0 | 4 → 1 | 2, 2 → 1, 1 | Pass · Verified search |
++| E. Either split | Balance both | 60.0 → 60.0 | 4 → 1 | 2, 2, 2 → 1, 1, 1 | Pass · Verified search |
++| F. All split and merge | Balance both | 60.0 → 59.9 | 4 → 1 | 2, 2, 2, 2 → 1, 1, 1, 1 | Pass · Verified search |
++| G. Dedicated lines | Balance both | 59.9 → 59.9 | 4 → 1 | 2, 2 → 1, 1 | Pass · Verified search |
++| H. Shared FCFS | Balance both | 59.9 → 59.9 | 4 → 1 | 2, 2, 2 → 1, 1, 1 | Pass · Verified search |
++| I-priority. Shared priority | Balance both | 59.9 → 59.9 | 4 → 1 | 2, 2, 2 → 1, 1, 1 | Pass · Verified search |
++| I-round-robin. Shared round-robin | Balance both | 59.9 → 59.9 | 4 → 1 | 2, 2, 2 → 1, 1, 1 | Pass · Verified search |
++| J. Multiple sources/sinks, buffer, transport | Balance both | 59.9 → 59.9 | 4 → 1 | 2, 2 → 1, 1 | Pass · Verified search |
++| L. Objective trade-off | Balance both | 60.1 → 60.1 | 4 → 1 | 2, 2 → 2, 1 | Pass · Verified search |
++| L. Objective trade-off | Fewer machines | 60.1 → 60.0 | 4 → 2 | 2, 2 → 1, 1 | Pass · Verified search |
++| L. Objective trade-off | Fewer operators | 60.1 → 60.1 | 4 → 1 | 2, 2 → 2, 1 | Pass · Verified search |
++| O. Variability, reliability, scrap, setup and batches under caps | Balance both | 72.3 → 72.3 | 4 → 1 | 2, 2 → 1, 1 | Pass · Verified search |
++
++| Case | Result | Evidence |
++| --- | --- | --- |
++| K. Locks, ordering and caps | Pass | Stable same-station ordering, exact global/per-station limits, impossible labor cap, cyclic and unknown precedence, and incompatible complex-route locks. |
++| M. Apply/Discard and route persistence | Pass | 15 React-to-FastAPI replays. Original request after Discard. Automated and manual cases retained committed counts after the route unmounted and remounted. |
++| N. Search cutoff and proof | Pass | Injected cutoff, missing or invalid CBC incumbent and unknown gap. A branch-parallel workforce cap reproduced service failure and emitted no proposal. |
++| P. Unrelated simulation and suite operations | Regression pass, browser coverage limited | 308 regular frontend tests, 124 backend tests, production TypeScript/Vite build. Normal private browser canvas, settings, results, recommendations, review and rerun exercised. No exhaustive visual or production Render release check on this branch. |
++
++The one-hour under-demand fixture increased measured throughput from 39.6 to 60.0 units/hour. The academic rerun solved forty integer models and forty corresponding LP relaxations across ten bundled synthetic inputs. Original external-instance results and inputs policy remain in the unchanged benchmark documents.
++
++## Boundaries of verification
++
++No task moves between stations on manual, hybrid, flat, branch, merge, or multi-line/shared layouts are proposed. Their workforce and slot search remains active. Task transfers require route and equipment compatibility and a user authorization in the serial model. The current schema has no rich equipment or skills matrix. Dispatch scheduling rules are preserved and are not decision variables. Limits and three synthetic seed pairs do not establish statistical noninferiority or a real site's performance. The bounded search may miss feasible improvements on large or highly variable networks. Production-style Render cold-start, real factory datasets, and exhaustive independent browser checks of unrelated suite screens were outside the local test. Shared preview reaches the Python backend from the same private origin.
++
++## Demand-increase extension
++
++The demand-increase acceptance matrix and the updated feed, capacity and service rules are in [DEMAND_EXPANSION_VERIFICATION.md](DEMAND_EXPANSION_VERIFICATION.md). The extension replaces the earlier 32-vector budget with a 64-vector budget and adds explicit demand results to the same review flow. The measurements above are the earlier full-scope regression fixtures. The demand-change results use one eight-hour shift and a 30-minute break.
+diff --git a/frontend/src/pages/operations-assistant/factory-simulator/components/AutoOptimizeExpandedView.tsx b/frontend/src/pages/operations-assistant/factory-simulator/components/AutoOptimizeExpandedView.tsx
+index 6bda1d6f2664828203c5ef6b96a691f06b698b62..f274df87ebc6281071c725cf3363df63de6ab470 100644
+--- a/frontend/src/pages/operations-assistant/factory-simulator/components/AutoOptimizeExpandedView.tsx
++++ b/frontend/src/pages/operations-assistant/factory-simulator/components/AutoOptimizeExpandedView.tsx
+@@ -72,7 +72,7 @@ export function AutoOptimizeExpandedView({
+         <div className="ao-expanded__setup">
+           <h2 style={sectionHeadingStyle}>Auto-Optimize</h2>
+           <p className="ao-expanded__intro">
+-            Plan machine counts and task assignments for one automated serial line. Review the simulated output before applying changes.
++            Compare workforce and machine allocations using your factory simulation. Review the results before applying changes.
+           </p>
+ 
+           <button
+@@ -87,7 +87,7 @@ export function AutoOptimizeExpandedView({
+           {isRunning && (
+             <div className="ao-expanded__status" role="status" aria-live="polite">
+               <span aria-hidden="true" className="factory-simulator-optimize-spinner" />
+-              Auto-Optimize is running. The solver has 30 seconds, followed by a simulation check.
++              Auto-Optimize is testing resource plans in the simulator.
+             </div>
+           )}
+ 
+@@ -99,7 +99,9 @@ export function AutoOptimizeExpandedView({
+ 
+           {showConstraints && (
+             <div className="ao-expanded__form">
+-              <ConstraintsForm layout={layout} onChange={onConstraintsChange} />
++              <fieldset disabled={isRunning} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
++                <ConstraintsForm layout={layout} onChange={onConstraintsChange} />
++              </fieldset>
+               <button
+                 type="button"
+                 className="ao-expanded__run"
+diff --git a/frontend/src/pages/operations-assistant/factory-simulator/components/ChangeList.tsx b/frontend/src/pages/operations-assistant/factory-simulator/components/ChangeList.tsx
+index 6c2ac21ec2e2d222099350a65c6f7e28c239bd15..792442b6263d78f16119a4c4d52b0804a72a4b77 100644
+--- a/frontend/src/pages/operations-assistant/factory-simulator/components/ChangeList.tsx
++++ b/frontend/src/pages/operations-assistant/factory-simulator/components/ChangeList.tsx
+@@ -41,9 +41,11 @@ export interface ChangeListProps {
+ // (the biggest structural change), then operator counts, then machine counts.
+ type ChangeKind = ChangeListItem["kind"];
+ 
+-const KIND_ORDER: ChangeKind[] = ["operation_move", "operator_delta", "machine_delta"];
++const KIND_ORDER: ChangeKind[] = ["operation_move", "operator_delta", "machine_delta", "slot_delta", "sequence_change"];
+ 
+ const KIND_META: Record<ChangeKind, { label: string; color: string; bg: string; text: string }> = {
++  slot_delta: { label: "Manual processing slots", color: "#2d8ecf", bg: "rgba(45,142,207,0.14)", text: "#7fc1f0" },
++  sequence_change: { label: "Operation sequence", color: "#2d8ecf", bg: "rgba(45,142,207,0.14)", text: "#7fc1f0" },
+   operation_move: {
+     label: "Operation moves",
+     color: "#2d8ecf",
+diff --git a/frontend/src/pages/operations-assistant/factory-simulator/components/ConstraintsForm.tsx b/frontend/src/pages/operations-assistant/factory-simulator/components/ConstraintsForm.tsx
+index a4691e0da737bf2a502c268a7d2140bec9b4b770..ee385da1e34ab7b3731edd36ebb09ff46bcb48df 100644
+--- a/frontend/src/pages/operations-assistant/factory-simulator/components/ConstraintsForm.tsx
++++ b/frontend/src/pages/operations-assistant/factory-simulator/components/ConstraintsForm.tsx
+@@ -333,16 +333,25 @@ export function collectOperations(layout: Layout): OperationEntry[] {
+  * consecutive pair of operations in flow order becomes one before -> after
+  * edge, so the current order is reproduced when nothing is edited.
+  */
+-export function defaultPrecedence(operations: OperationEntry[]): PrecedenceRule[] {
++export function defaultPrecedence(operations: OperationEntry[], serial = true): PrecedenceRule[] {
+   const rules: PrecedenceRule[] = [];
+   for (let i = 0; i < operations.length - 1; i++) {
++    if (!serial && operations[i].stationId !== operations[i + 1].stationId) continue;
+     rules.push({ before: operations[i].key, after: operations[i + 1].key });
+   }
+   return rules;
+ }
+ 
++export function usesSerialPrecedence(layout: Layout): boolean {
++  if (layout.sources.length !== 1 || layout.sinks.length !== 1 ||
++      layout.connections.length !== layout.stations.length + layout.buffers.length + 1) return false;
++  return new Set(layout.connections.map(edge => edge.source_id)).size === layout.connections.length &&
++    new Set(layout.connections.map(edge => edge.target_id)).size === layout.connections.length;
++}
++
+ /** Current total operators across all stations (Operator_Cap default). */
+ function currentOperatorTotal(layout: Layout): number {
++  if (layout.applied_operator_count != null) return layout.applied_operator_count;
+   if (layout.operator_pools.length) return layout.operator_pools.reduce((sum, pool) => sum + pool.count, 0);
+   return layout.stations.reduce(
+     (sum, s) => sum + totalOperatorsRequired(s as Station),
+@@ -352,7 +361,7 @@ function currentOperatorTotal(layout: Layout): number {
+ 
+ /** Current total machines across all stations (Machine_Cap default). */
+ function currentMachineTotal(layout: Layout): number {
+-  return layout.stations.reduce((sum, s) => sum + (s.num_machines ?? 0), 0);
++  return layout.stations.reduce((sum, s) => sum + (s.has_machine === false ? 0 : s.num_machines ?? 0), 0);
+ }
+ 
+ /** Build the baseline constraints from the current layout (Req 2.1 to 2.4). */
+@@ -361,7 +370,7 @@ function defaultConstraints(
+   operations: OperationEntry[],
+ ): OptimizeConstraints {
+   return {
+-    precedence: defaultPrecedence(operations),   // current operation order (Req 2.2)
++    precedence: defaultPrecedence(operations, usesSerialPrecedence(layout)),   // current operation order (Req 2.2)
+     // Every operation defaults to Lock here, pinned to its current station, so
+     // a zero-edit run keeps the current assignment and only tunes machines and
+     // operators. The user unlocks an operation to let the optimizer move it.
+@@ -436,7 +445,7 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
+     if (result.ok) {
+       setOperatorCapError(null);
+       setOperatorCapText(String(result.value));
+-      commit({ ...constraints, operator_cap: result.value });
++      if (constraints.operator_cap !== result.value) commit({ ...constraints, operator_cap: result.value });
+     } else {
+       setOperatorCapError(result.message);
+       setOperatorCapText(String(constraints.operator_cap));
+@@ -445,10 +454,15 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
+ 
+   function commitMachineCap(raw: string) {
+     const result = validateMachineCap(raw);
++    if (result.ok && result.value === 0) {
++      setMachineCapError("Enter a total from 1 to 999, or turn off facility limits.");
++      setMachineCapText(String(constraints.machine_cap));
++      return;
++    }
+     if (result.ok) {
+       setMachineCapError(null);
+       setMachineCapText(String(result.value));
+-      commit({ ...constraints, machine_cap: result.value });
++      if (constraints.machine_cap !== result.value) commit({ ...constraints, machine_cap: result.value });
+     } else {
+       setMachineCapError(result.message);
+       setMachineCapText(String(constraints.machine_cap));
+@@ -461,14 +475,14 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
+     if (raw.trim() === "") {
+       setPerStationLimitError(null);
+       setPerStationLimitText("");
+-      commit({ ...constraints, per_station_machine_limit: null });
++      if (constraints.per_station_machine_limit != null) commit({ ...constraints, per_station_machine_limit: null });
+       return;
+     }
+     const result = validateMachineCap(raw);
+     if (result.ok) {
+       setPerStationLimitError(null);
+       setPerStationLimitText(String(result.value));
+-      commit({ ...constraints, per_station_machine_limit: result.value });
++      if (constraints.per_station_machine_limit !== result.value) commit({ ...constraints, per_station_machine_limit: result.value });
+     } else {
+       setPerStationLimitError(result.message);
+       setPerStationLimitText(
+@@ -498,9 +512,9 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
+   }
+ 
+   const FOCUS_OPTIONS: { value: ResourceFocus; label: string; hint: string }[] = [
+-    { value: "balanced", label: "Balance both", hint: "Facility staffing is fixed for this model." },
+-    { value: "operators", label: "Fewer operators", hint: "Staffing optimization is unavailable for this model." },
+-    { value: "machines", label: "Fewer machines", hint: "Minimize machines, then minimize task moves." },
++    { value: "balanced", label: "Balance both", hint: "Give workers and physical machines equal weight." },
++    { value: "operators", label: "Fewer operators", hint: "Give shared workforce changes three times the weight of machine changes." },
++    { value: "machines", label: "Fewer machines", hint: "Give physical machine changes three times the weight of workforce changes." },
+   ];
+ 
+   // ─── Station locks (per-operation, default none) ──────────────────────────
+@@ -638,6 +652,13 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
+           <option value="95">95% (most aggressive)</option>
+         </select>
+ 
++        <label style={{ ...checkRowStyleLocal, marginTop: "12px" }}>
++          <input type="checkbox" checked={constraints.allow_add_machines}
++            onChange={e => commit({ ...constraints, allow_add_machines: e.target.checked })}
++            style={{ width: "auto", margin: 0 }} />
++          Allow adding machines
++        </label>
++
+         {/* Optional facility caps, hidden by default. These are hard ceilings
+             the facility imposes (payroll, floor space), not optimization goals,
+             so most runs leave them off and let the data decide. */}
+@@ -664,7 +685,7 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
+               <div style={{ flex: "1 1 160px", minWidth: 0 }}>
+                 <label style={labelRowStyle} htmlFor="constraints-operator-cap">
+                   Max operators
+-                  <HelpIcon text="Checks the fixed facility operator pool against your staffing limit. A smaller cap makes the plan infeasible." />
++                  <HelpIcon text="Maximum concurrent operators allowed in the shared facility pool. Individual task requirements stay fixed." />
+                 </label>
+                 <input
+                   id="constraints-operator-cap"
+@@ -685,12 +706,12 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
+               <div style={{ flex: "1 1 160px", minWidth: 0 }}>
+                 <label style={labelRowStyle} htmlFor="constraints-machine-cap">
+                   Max machines
+-                  <HelpIcon text="Maximum total machines across the line. You may enter a limit below the current count." />
++                  <HelpIcon text="Maximum physical machines across the facility. Manual processing slots are excluded." />
+                 </label>
+                 <input
+                   id="constraints-machine-cap"
+                   type="number"
+-                  min={0}
++                  min={1}
+                   max={999}
+                   step={1}
+                   value={machineCapText}
+@@ -708,7 +729,7 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
+             <div style={{ marginTop: "10px" }}>
+               <label style={labelRowStyle} htmlFor="constraints-per-station-limit">
+                 Per-station machine limit
+-                <HelpIcon text="Maximum machines permitted at each existing station. Each station requires at least one. Leave blank to use the other limits." />
++                <HelpIcon text="Maximum physical machines at each equipped station. Leave blank to use the other limits." />
+               </label>
+               <input
+                 id="constraints-per-station-limit"
+@@ -735,16 +756,17 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
+       <div style={groupStyle}>
+         <div style={groupTitleStyle}>
+           What should the optimizer focus on?
+-          <HelpIcon text="Serial automated lines minimize machines, then task moves. The facility operator pool is fixed." />
++          <HelpIcon text="Choose the relative priority for shared workers and physical machines. Every proposal is checked in the simulator." />
+         </div>
+         <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }} role="group" aria-label="What should the optimizer focus on">
+           {FOCUS_OPTIONS.map((opt) => {
+-            const selected = opt.value === "machines";
++            const currentFocus = constraints.operator_weight > constraints.machine_weight ? "operators" :
++              constraints.machine_weight > constraints.operator_weight ? "machines" : "balanced";
++            const selected = opt.value === currentFocus;
+             return (
+               <button
+                 key={opt.value}
+                 type="button"
+-                disabled={!selected}
+                 onClick={() => setFocus(opt.value)}
+                 aria-pressed={selected}
+                 title={opt.hint}
+@@ -756,7 +778,7 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
+           })}
+         </div>
+         <p style={{ ...helpTextStyle, marginTop: "8px" }}>
+-          Machine counts can change. The facility operator pool stays fixed.
++          Workers are shared across the facility. At manual stations, parallel slots represent processing capacity.
+         </p>
+       </div>
+ 
+@@ -764,7 +786,7 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
+       <div style={groupStyle}>
+         <div style={groupTitleStyle}>
+           Station locks
+-          <HelpIcon text="Tasks start locked to their current stations. Select Free to move only for tasks that can run on any workstation on this line, or select a compatible station. Review precedence before solving." />
++          <HelpIcon text="Tasks start locked. Free to move allows reassignment on compatible automated serial lines. Other layouts keep tasks at their stations and optimize resource counts." />
+         </div>
+         {!hasOperations ? (
+           <p style={helpTextStyle}>No operations to lock yet.</p>
+diff --git a/frontend/src/pages/operations-assistant/factory-simulator/components/FactorySimulatorPage.tsx b/frontend/src/pages/operations-assistant/factory-simulator/components/FactorySimulatorPage.tsx
+index 1b53edf09d8e4e846c3eb71720ab66836d384f17..0971882364f01287dc900829b3a33e9e2541d860 100644
+--- a/frontend/src/pages/operations-assistant/factory-simulator/components/FactorySimulatorPage.tsx
++++ b/frontend/src/pages/operations-assistant/factory-simulator/components/FactorySimulatorPage.tsx
+@@ -26,7 +26,7 @@ import { HelpIcon } from "./HelpIcon";
+ import { ExpandedViewModal } from "./ExpandedViewModal";
+ import { ResultsExpandedView } from "./ResultsExpandedView";
+ import { RecommendationsList } from "./RecommendationsList";
+-import { collectOperations, defaultPrecedence } from "./ConstraintsForm";
++import { collectOperations, defaultPrecedence, usesSerialPrecedence } from "./ConstraintsForm";
+ import { AutoOptimizeExpandedView } from "./AutoOptimizeExpandedView";
+ import type { Layout, OptimizeConstraints, OptimizeResponse, SimulationResult } from "../types";
+ import { applyOptimizeProposal } from "../utils/applyOptimize";
+@@ -51,7 +51,8 @@ type OptimizeState = "idle" | "running" | "review" | "error";
+  */
+ export function checkRequiredInputs(layout: Layout, taktTime: number): string[] {
+   const missing: string[] = [];
+-  if (!(taktTime > 0)) {
++  if (!(taktTime > 0) && !layout.sources.some(s => s.arrival_rate > 0) &&
++      !layout.lines?.some(line => (line.takt_time ?? 0) > 0 || (line.target_throughput ?? 0) > 0)) {
+     missing.push("Takt Time");
+   }
+   const hasOperation = layout.stations.some(
+@@ -98,7 +99,7 @@ export function optimizeErrorMessage(err: unknown): string {
+       err.isNetworkError &&
+       /timed out|timeout/i.test(err.message);
+     if (timedOut) {
+-      return "The Auto-Optimize run did not complete in time (30 seconds). Your layout is unchanged. Please try again.";
++      return "The Auto-Optimize run did not complete in time (60 seconds). Your layout is unchanged. Please try again.";
+     }
+ 
+     // A real network failure (not the timeout abort): no response arrived.
+@@ -152,7 +153,7 @@ export function defaultOptimizeConstraints(layout: Layout): OptimizeConstraints
+     return [{ operation: `${s.id} 0`, station_id: s.id }];
+   });
+   return {
+-    precedence: defaultPrecedence(collectOperations(layout)),
++    precedence: defaultPrecedence(collectOperations(layout), usesSerialPrecedence(layout)),
+     locks,
+     operator_cap: 0,
+     machine_cap: 0,
+@@ -199,7 +200,9 @@ function FactorySimulatorContent() {
+   // 1.2). Task 13.2 adds the in-progress indicator, the 30s timeout message, and
+   // the failure/re-enable handling on top of this state.
+   const [optimizeState, setOptimizeState] = useState<OptimizeState>("idle");
+-  const proposalSource = useRef<Layout | null>(null);
++  const scenarioKey = runKey.join(":");
++  const optimizationRequest = useRef(0);
++  const proposalSource = useRef<{ layout: Layout; scenarioKey: string } | null>(null);
+   const [optimizeResponse, setOptimizeResponse] = useState<OptimizeResponse | null>(null);
+   const [optimizeError, setOptimizeError] = useState<string | null>(null);
+   const [optimizeConstraints, setOptimizeConstraints] = useToolSetting<OptimizeConstraints | null>("optimization-constraints", null, layout);
+@@ -231,10 +234,25 @@ function FactorySimulatorContent() {
+ 
+   // Calculated values
+   const netSecondsPerDay = shiftsPerDay * ((hoursPerShift * 3600) - (breakMinutes * 60));
+-  const taktTime = netSecondsPerDay > 0 && dailyDemand > 0 ? netSecondsPerDay / dailyDemand : 60;
+-  const targetThroughput = taktTime > 0 ? 3600 / taktTime : 60;
++  const taktTime = netSecondsPerDay > 0 && dailyDemand > 0 ? netSecondsPerDay / dailyDemand : 0;
++  const targetThroughput = taktTime > 0 ? 3600 / taktTime : 0;
+   const shiftDuration = hoursPerShift - (breakMinutes / 60);
+ 
++  useEffect(() => {
++    optimizationRequest.current += 1;
++    proposalSource.current = null;
++    setOptimizeResponse(null);
++    setOptimizeError(null);
++    setOptimizeState("idle");
++  }, [layout, scenarioKey]);
++
++  const simulationConfig = {
++    duration_seconds: shiftDuration * 3600,
++    warmup_seconds: 300,
++    target_throughput: targetThroughput,
++    takt_time: taktTime,
++  };
++
+   const hasLayoutData = !!(layout.stations.length || layout.sources.length || layout.buffers.length ||
+     layout.sinks.length || layout.operator_pools.length || layout.floor_plan);
+   const stage = hasLayoutData ? selectedStage : "Setup";
+@@ -283,6 +301,10 @@ function FactorySimulatorContent() {
+ 
+   async function handleRunSimulation() {
+     if (importing) return;
++    if (!(simulationConfig.duration_seconds > simulationConfig.warmup_seconds)) {
++      setSimulationError("Set a shift with more than five minutes of productive time.");
++      return;
++    }
+     setIsSimulating(true);
+     setSimulationError(null);
+     setIsWakingServer(false);
+@@ -301,23 +323,7 @@ function FactorySimulatorContent() {
+         "POST",
+         "/operations-assistant/simulator/run",
+         {
+-          body: {
+-            layout: {
+-              ...layout,
+-              sources: layout.sources.map((s) => ({
+-                ...s,
+-                // arrival_rate 0 = auto-match Target Throughput.
+-                // A positive value is a manual override set in Advanced.
+-                arrival_rate: s.arrival_rate > 0 ? s.arrival_rate : targetThroughput,
+-              })),
+-            },
+-            config: {
+-              duration_seconds: shiftDuration * 3600,
+-              warmup_seconds: 300,
+-              target_throughput: targetThroughput,
+-              takt_time: taktTime,
+-            },
+-          },
++          body: { layout, config: simulationConfig },
+           // Long timeout so the first run after a Render free-tier cold start
+           // (about 50 to 60 seconds to wake) does not abort as a false network error.
+           timeout: 90_000,
+@@ -407,6 +413,7 @@ function FactorySimulatorContent() {
+     setOptimizeError(null);
+     setOptimizeResponse(null);
+     setOptimizeState("running");
++    const request = ++optimizationRequest.current;
+ 
+     try {
+       const { apiRequest } = await import("../../../../lib/apiClient");
+@@ -414,25 +421,13 @@ function FactorySimulatorContent() {
+         "POST",
+         "/operations-assistant/simulator/optimize",
+         {
+-          // The OptimizeRequest body: the current layout, the constraints from
+-          // the ConstraintsForm, and the same config handleRunSimulation builds
+-          // (duration, warmup, target throughput, takt). Sources are left as-is;
+-          // the backend resolves arrival defaults.
+-          body: {
+-            layout,
+-            constraints,
+-            config: {
+-              duration_seconds: shiftDuration * 3600,
+-              warmup_seconds: 300,
+-              target_throughput: targetThroughput,
+-              takt_time: taktTime,
+-            },
+-          },
++          body: { layout, constraints, config: simulationConfig },
+           // The backend has a 30-second solver budget plus two simulation screens.
+           timeout: 60_000,
+         }
+       );
+-      proposalSource.current = layout;
++      if (!mounted.current || request !== optimizationRequest.current) return;
++      proposalSource.current = { layout, scenarioKey };
+       setOptimizeResponse(res);
+       setOptimizeState("review");
+     } catch (err: unknown) {
+@@ -444,6 +439,7 @@ function FactorySimulatorContent() {
+       // action (both are keyed on optimizeState === "running") so the user can
+       // retry. No layout dispatch happens here, so the Current_Layout is left
+       // unchanged on either outcome (Req 1.4, 1.6, 1.7).
++      if (!mounted.current || request !== optimizationRequest.current) return;
+       setOptimizeError(optimizeErrorMessage(err));
+       setOptimizeState("error");
+     }
+@@ -515,7 +511,7 @@ function FactorySimulatorContent() {
+    */
+   function handleApplyOptimize() {
+     const reviewable = optimizeResponse?.status === "optimal" || optimizeResponse?.status === "feasible_timeout";
+-    if (!reviewable || !optimizeResponse.before_metrics || !optimizeResponse.after_metrics || proposalSource.current !== layout) {
++    if (!reviewable || !optimizeResponse.before_metrics || !optimizeResponse.after_metrics || proposalSource.current?.layout !== layout || proposalSource.current.scenarioKey !== scenarioKey) {
+       setOptimizeError("Run Auto-Optimize again to review a verified proposal for this layout.");
+       return;
+     }
+@@ -682,7 +678,7 @@ function FactorySimulatorContent() {
+             <p style={{ color: "#ff6b7a", fontSize: "0.75rem", margin: "0 0 10px 0", lineHeight: 1.3 }}>{simulationError}</p>
+           )}
+           {stage === "Setup" && (
+-            <PropertiesPanel selectedElementId={selectedElementId} autoArrivalRate={Math.round(targetThroughput)} />
++            <PropertiesPanel selectedElementId={selectedElementId} />
+           )}
+ 
+           {stage === "Simulate" && simulationResult && (
+@@ -789,7 +785,12 @@ function FactorySimulatorContent() {
+               optimizeError={optimizeError}
+               showConstraints={showConstraints}
+               onToggleConstraints={() => setShowConstraints((open) => !open)}
+-              onConstraintsChange={setOptimizeConstraints}
++              onConstraintsChange={next => {
++                setOptimizeConstraints(next);
++                setOptimizeResponse(null);
++                setOptimizeError(null);
++                setOptimizeState("idle");
++              }}
+               onRun={() => handleOptimize(optimizeConstraints ?? defaultOptimizeConstraints(layout))}
+               onApply={handleApplyOptimize}
+               onDiscard={handleDiscardOptimize}
+diff --git a/frontend/src/pages/operations-assistant/factory-simulator/components/FullScopeWorkflow.test.jsx b/frontend/src/pages/operations-assistant/factory-simulator/components/FullScopeWorkflow.test.jsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..6ea45fa461eb57e555677b9f6e653af7e3dbb473
+--- /dev/null
++++ b/frontend/src/pages/operations-assistant/factory-simulator/components/FullScopeWorkflow.test.jsx
+@@ -0,0 +1,215 @@
++/** Run the actual React workflow against the real optimizer when FORGEYI_E2E_* are supplied. */
++import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
++import { request as httpRequest } from "node:http";
++import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
++import { join } from "node:path";
++import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { LayoutProvider, useLayout } from "../context/LayoutContext";
++import FactorySimulatorPage from "./FactorySimulatorPage";
++
++vi.mock("./SimulatorCanvas", () => ({ default: () => null }));
++
++const api = process.env.FORGEYI_E2E_API;
++const fixturePath = process.env.FORGEYI_E2E_FIXTURES;
++const fixtures = fixturePath ? JSON.parse(readFileSync(fixturePath, "utf8")) : {};
++const demandPath = process.env.FORGEYI_E2E_DEMAND;
++const demandFixtures = demandPath ? JSON.parse(readFileSync(demandPath, "utf8")) : {};
++const demandCases = Object.keys(demandFixtures).map(id => [id, "Balance both"]);
++const ids = ["A", "B", "C", "D", "E", "F", "G", "H", "I-round-robin", "I-priority", "J", "O"];
++
++function LoadExample({ layout }) {
++  const { dispatch } = useLayout();
++  return <button onClick={() => {
++    dispatch({ type: "CLEAR" });
++    dispatch({ type: "LOAD_LAYOUT", layout });
++  }}>Load synthetic case</button>;
++}
++
++afterEach(() => vi.unstubAllGlobals());
++
++describe.skipIf(!api || !fixturePath)("real simulator optimization workflow", () => {
++  it.each([...ids.map(id => [id, "Balance both"]), ["L", "Balance both"], ["L", "Fewer operators"], ["L", "Fewer machines"], ...demandCases])(
++    "%s with %s: simulate, review, discard, apply, and simulate again", async (id, focus) => {
++      const demandCase = demandFixtures[id];
++      const layout = demandCase?.layout ?? fixtures[id];
++      const runs = [];
++      const optimizations = [];
++      vi.stubGlobal("fetch", async (url, init = {}) => {
++        const path = new URL(url, "http://localhost").pathname;
++        const body = init.body ? JSON.parse(String(init.body)) : undefined;
++        // A seed used in screening makes the measured /run figures reproducible.
++        const response = await new Promise((resolve, reject) => {
++          const request = httpRequest(api + path, {
++            method: init.method, headers: init.headers,
++          }, reply => {
++            const frames = [];
++            reply.on("data", frame => frames.push(frame));
++            reply.on("error", reject);
++            reply.on("end", () => resolve(new Response(Buffer.concat(frames), {
++              status: reply.statusCode, headers: { "content-type": "application/json" },
++            })));
++          });
++          request.on("error", reject);
++          request.end(body ? JSON.stringify({ ...body, config: { ...body.config, seed: 12345 } }) : undefined);
++        });
++        if (body && response.ok && path.endsWith("/optimize")) {
++          optimizations.push({ request: body, result: await response.clone().json() });
++        } else if (body && response.ok && path.endsWith("/run")) {
++          runs.push({ request: body, result: await response.clone().json() });
++        }
++        return response;
++      });
++
++      render(<MemoryRouter initialEntries={["/simulator"]}>
++        <LayoutProvider shared><LoadExample layout={layout} /></LayoutProvider>
++        <Link to="/other">Leave simulator</Link>
++        <Link to="/simulator">Return to simulator</Link>
++        <Routes><Route path="/simulator" element={<FactorySimulatorPage />} />
++          <Route path="/other" element={<p>Other workspace</p>} /></Routes>
++      </MemoryRouter>);
++      fireEvent.click(screen.getByRole("button", { name: "Load synthetic case" }));
++      const [shifts, hours, breaks, demand] = screen.getAllByRole("spinbutton");
++      for (const [control, value] of [[shifts, "1"], [hours, "8"], [breaks, demandCase ? "30" : "0"], [demand, id === "O" || demandCase ? "400" : "480"]]) {
++        fireEvent.change(control, { target: { value } });
++      }
++
++      async function run() {
++        fireEvent.click(screen.getByRole("tab", { name: /Setup/i }));
++        const button = screen.getByRole("button", { name: /Run Simulation/i });
++        expect(button).toBeEnabled();
++        fireEvent.click(button);
++      }
++      async function openOptimize() {
++        await screen.findByRole("heading", { name: /^Results$/i });
++        fireEvent.click(screen.getByRole("tab", { name: /Optimize/i }));
++        fireEvent.click(await screen.findByRole("button", { name: /Expand recommendations and Auto-Optimize/i }));
++        fireEvent.click(screen.getByRole("button", { name: "Get Started with Settings" }));
++      }
++      async function optimize() {
++        fireEvent.click(screen.getByRole("button", { name: "Run Auto-Optimize" }));
++        return screen.findByRole("button", { name: /^Apply$/ }, { timeout: 8000 });
++      }
++
++      await run();
++      await waitFor(() => expect(runs).toHaveLength(1));
++      const baseline = demandCase ? 2 : 1;
++      if (demandCase) {
++        expect(runs[0].request.config.target_throughput).toBeCloseTo(53.3333);
++        fireEvent.click(screen.getByRole("tab", { name: /Setup/i }));
++        fireEvent.change(screen.getAllByRole("spinbutton")[3], { target: { value: "600" } });
++        await run();
++        await waitFor(() => expect(runs).toHaveLength(baseline));
++        expect(runs[1].request.config).toMatchObject({
++          duration_seconds: 27000, target_throughput: 80, takt_time: 45,
++        });
++      }
++      await openOptimize();
++      fireEvent.click(screen.getByRole("button", { name: focus }));
++      expect(screen.getByRole("button", { name: focus })).toHaveAttribute("aria-pressed", "true");
++      if (id === "A") {
++        const seal = screen.getByRole("row", { name: /Seal Filling/ });
++        fireEvent.click(within(seal).getByRole("button", { name: "Free to move" }));
++      }
++      if (id === "L") {
++        fireEvent.change(screen.getByLabelText(/Healthy utilization ceiling/i), { target: { value: "95" } });
++      }
++      if (id === "O") {
++        fireEvent.click(screen.getByRole("checkbox", {name: /Set facility limits/i}));
++        for (const [label, value] of [[/Max operators/i, "2"], [/Max machines/i, "2"], [/Per-station machine limit/i, "1"]]) {
++          const limit = screen.getByRole("spinbutton", {name: label});
++          fireEvent.change(limit, {target:{value}});
++          fireEvent.blur(limit);
++        }
++      }
++      if (demandCase) {
++        if (demandCase.constraints.allow_add_machines === false) {
++          fireEvent.click(screen.getByRole("checkbox", { name: /Allow adding machines/i }));
++        }
++        if (id === "rebalance") {
++          const seal = screen.getByRole("row", { name: /Seal Prep/ });
++          fireEvent.click(within(seal).getByRole("button", { name: "Free to move" }));
++        }
++        if ("machine_cap" in demandCase.constraints || "operator_cap" in demandCase.constraints) {
++          fireEvent.click(screen.getByRole("checkbox", { name: /Set facility limits/i }));
++          const caps = [
++            [/Max operators/i, demandCase.constraints.operator_cap ?? 10],
++            [/Max machines/i, demandCase.constraints.machine_cap ?? 10],
++          ];
++          for (const [label, value] of caps) {
++            const limit = screen.getByRole("spinbutton", { name: label });
++            fireEvent.change(limit, { target: { value: String(value) } });
++            fireEvent.blur(limit);
++          }
++        }
++      }
++
++      function recordTrace() {
++        const traceDir = process.env.FORGEYI_E2E_TRACE_DIR;
++        if (!traceDir) return;
++        mkdirSync(traceDir, { recursive: true });
++        writeFileSync(join(traceDir, `${id}-${focus.replaceAll(" ", "-")}.json`),
++          JSON.stringify({ id, focus, replaySeed: 12345, runs, optimizations }, null, 2));
++      }
++
++      if (["prohibited", "operator_cap"].includes(id)) {
++        fireEvent.click(screen.getByRole("button", { name: "Run Auto-Optimize" }));
++        await screen.findByText(/Good Output At This Demand/i);
++        expect(screen.queryByRole("button", { name: /^Apply$/ })).toBeNull();
++        expect(optimizations[0].result.demand_checks[0].attainment).toBe("shortfall");
++        recordTrace();
++        return;
++      }
++
++      await optimize();
++      const [{ request, result }] = optimizations;
++      expect(result.paired_runs).toBe(3);
++      expect(result.proposed_layout).toBeTruthy();
++      expect(request.constraints).toMatchObject({
++        operator_weight: focus === "Fewer operators" ? 3 : 1,
++        machine_weight: focus === "Fewer machines" ? 3 : 1,
++      });
++      expect(screen.getByText(/Shared workforce: .*Screened on 3 paired runs/)).toBeVisible();
++      expect(runs).toHaveLength(baseline);
++      expect(request.layout.sources).toEqual(runs[baseline - 1].request.layout.sources);
++      if (demandCase) {
++        expect(request.config).toEqual(runs[baseline - 1].request.config);
++        expect(result.before_metrics.throughput).toBe(runs[baseline - 1].result.throughput);
++        expect(screen.getByText(/Good Output At This Demand/i)).toBeVisible();
++        const outcome = result.demand_checks[0].attainment;
++        if (id === "machine_cap") expect(outcome).toBe("shortfall");
++        else if (id !== "scrap") expect(outcome).toBe("met");
++      }
++
++      fireEvent.click(screen.getByRole("button", { name: /^Discard$/ }));
++      fireEvent.click(screen.getByRole("button", { name: /Close expanded view/i }));
++      await run();
++      await waitFor(() => expect(runs).toHaveLength(baseline + 1));
++      expect(runs[baseline].request).toEqual(runs[baseline - 1].request);
++
++      await openOptimize();
++      const apply = await optimize();
++      fireEvent.click(apply);
++      expect(await screen.findByText(/Changes applied to your layout/)).toBeVisible();
++      if (id === "A" || id === "B") {
++        fireEvent.click(screen.getByRole("link", {name:"Leave simulator"}));
++        expect(screen.getByText("Other workspace")).toBeVisible();
++        fireEvent.click(screen.getByRole("link", {name:"Return to simulator"}));
++      }
++      await run();
++      await waitFor(() => expect(runs).toHaveLength(baseline + 2));
++      const replay = runs[baseline + 1];
++      const proposal = result.proposed_layout;
++      expect(replay.request.layout.applied_operator_count).toBe(proposal.applied_operator_count);
++      expect(replay.result.total_operators).toBe(proposal.applied_operator_count);
++      expect(replay.request.layout.stations.map(s => s.num_machines)).toEqual(proposal.stations.map(s => s.num_machines));
++      expect(replay.request.layout.connections).toEqual(runs[0].request.layout.connections);
++      expect(replay.result.throughput).toBe(result.after_metrics.throughput);
++      expect(replay.result.lines?.map(l => l.throughput)).toEqual(result.after_metrics.lines?.map(l => l.throughput));
++      recordTrace();
++      console.log(id, focus, runs[0].result.throughput, "→", replay.result.throughput,
++        "P", runs[0].result.total_operators, "→", replay.result.total_operators,
++        "slots", layout.stations.map(s => s.num_machines), "→", proposal.stations.map(s => s.num_machines), result.status);
++    }, 18000,
++  );
++});
+diff --git a/frontend/src/pages/operations-assistant/factory-simulator/components/OptimizeReviewPanel.tsx b/frontend/src/pages/operations-assistant/factory-simulator/components/OptimizeReviewPanel.tsx
+index 669fbcc8680214922dd3feab8705d36dd727d225..129380dfef4a170113251bb0d51466285d3e255b 100644
+--- a/frontend/src/pages/operations-assistant/factory-simulator/components/OptimizeReviewPanel.tsx
++++ b/frontend/src/pages/operations-assistant/factory-simulator/components/OptimizeReviewPanel.tsx
+@@ -197,6 +197,37 @@ function ReviewActions({ onApply, onDiscard }: { onApply: () => void; onDiscard:
+  * statuses. It renders the change list, the gap or optimal note, the reused
+  * comparison, and the Apply and Discard controls.
+  */
++function DemandResults({ rows }: { rows: NonNullable<OptimizeResponse["demand_checks"]> }) {
++  if (!rows.length) return null;
++  const hasProposal = rows.some(row => row.proposed_units_per_hour != null);
++  const statusText = {
++    met: "Met in screened runs",
++    within_sample_resolution: "Within one completion of target",
++    shortfall: "Below target",
++  } as const;
++  const number = (value: number) => value.toLocaleString(undefined, { maximumFractionDigits: 2 });
++
++  return (
++    <div style={reviewSubsectionStyle}>
++      <div style={reviewSubheadingStyle}>Good Output At This Demand (Units/Hr)</div>
++      <div style={{ overflowX: "auto" }}>
++        <table style={{ width: "100%", textAlign: "left", borderSpacing: "8px 6px" }}>
++          <thead><tr><th scope="col">Scope</th><th scope="col">Target</th><th scope="col">Current</th>
++            {hasProposal && <th scope="col">Proposed</th>}<th scope="col">Screened outcome</th></tr></thead>
++          <tbody>{rows.map((row, index) => (
++            <tr key={index}><th scope="row">{row.scope}</th><td>{number(row.target_units_per_hour)}</td>
++              <td>{number(row.current_units_per_hour)}</td>
++              {hasProposal && <td>{row.proposed_units_per_hour == null ? "—" : number(row.proposed_units_per_hour)}</td>}
++              <td>{statusText[row.attainment]}
++                {row.max_shortfall_units_per_hour > 0 && ` · up to ${number(row.max_shortfall_units_per_hour)} short`}</td>
++            </tr>
++          ))}</tbody>
++        </table>
++      </div>
++    </div>
++  );
++}
++
+ function ReviewBody({
+   response,
+   currentLayout,
+@@ -231,11 +262,19 @@ function ReviewBody({
+         Proposed configuration
+       </h3>
+       <p style={{ margin: "0 0 12px 0", fontSize: "0.82rem", color: "#8ba3c0", lineHeight: 1.45 }}>
+-        MILP planned machines: {currentLayout.stations.reduce((n,s)=>n+s.num_machines,0)} to {proposedLayout?.stations.reduce((n,s)=>n+s.num_machines,0)}. Throughput is a simulation estimate (one run per layout).
++        {response.verification === "resource_search" ? "Physical machines" : "MILP planned machines"}:{" "}
++        {currentLayout.stations.reduce((n, s) => n + (s.has_machine === false ? 0 : s.num_machines), 0)} to{" "}
++        {proposedLayout.stations.reduce((n, s) => n + (s.has_machine === false ? 0 : s.num_machines), 0)}.
++        {" "}Shared workforce: {beforeMetrics.total_operators} to {afterMetrics.total_operators}.
++        {" "}Throughput shown is one paired simulation estimate.
++        {response.paired_runs ? ` Screened on ${response.paired_runs} paired runs.` : ""}
+       </p>
+ 
+-      {isTimeout && (gapPct !== null ? <GapBanner gapPct={gapPct} /> : <p>Feasible plan at the time limit. Optimality gap unavailable.</p>)}
++      {response.verification === "resource_search" && <p role="status">{response.message}</p>}
++      {response.verification === "serial_milp" && <p>{response.message}</p>}
++      {isTimeout && response.verification !== "resource_search" && (gapPct !== null ? <GapBanner gapPct={gapPct} /> : <p>Feasible plan at the time limit. Optimality gap unavailable.</p>)}
+       {response.status === "optimal" ? <OptimalBanner /> : null}
++      <DemandResults rows={response.demand_checks ?? []} />
+ 
+       <div style={reviewSubsectionStyle}>
+         <div style={reviewSubheadingStyle}>
+@@ -346,13 +385,13 @@ function describeBindingCategory(
+       return {
+         label: "Operator cap",
+         explanation:
+-          "There are not enough operators allowed to staff a feasible configuration. Raise the operator cap so the optimizer can assign the operators the work needs.",
++          "There are not enough operators allowed to staff a feasible configuration. Check the largest concurrent worker requirement and facility staffing cap.",
+       };
+     case "machine_cap":
+       return {
+         label: "Machine cap",
+         explanation:
+-          "There are not enough machines allowed to meet takt at every station. Raise the machine cap (or the per-station machine limit), or enable adding machines.",
++          "There are not enough machines allowed to meet takt at every station. Review the total and per-station limits and whether new machines are allowed.",
+       };
+     case "locks":
+       return {
+@@ -493,16 +532,16 @@ export function OptimizeReviewPanel(props: OptimizeReviewPanelProps) {
+       return <ReviewBody {...props} />;
+ 
+     case "infeasible":
+-      return <InfeasibleMessage {...props} />;
++      return <><InfeasibleMessage {...props} /><DemandResults rows={response.demand_checks ?? []} /></>;
+ 
+     case "no_feasible_timeout":
+-      return <NoFeasibleTimeoutMessage {...props} />;
++      return <><NoFeasibleTimeoutMessage {...props} /><DemandResults rows={response.demand_checks ?? []} /></>;
+ 
+     case "validation_failed":
+       return <ValidationFailedMessage {...props} />;
+ 
+     case "no_improvement":
+-      return <NoImprovementMessage {...props} />;
++      return <><NoImprovementMessage {...props} /><DemandResults rows={response.demand_checks ?? []} /></>;
+ 
+     default:
+       return null;
+diff --git a/frontend/src/pages/operations-assistant/factory-simulator/components/PropertiesPanel.tsx b/frontend/src/pages/operations-assistant/factory-simulator/components/PropertiesPanel.tsx
+index b1e1ae535c6573499f60bf997fd0da2191db4fb0..615de36a77e50a7343baea2b56e5367217869620 100644
+--- a/frontend/src/pages/operations-assistant/factory-simulator/components/PropertiesPanel.tsx
++++ b/frontend/src/pages/operations-assistant/factory-simulator/components/PropertiesPanel.tsx
+@@ -12,7 +12,6 @@ import type { CanvasElement, LineInfo, Station } from "../types";
+ 
+ export interface PropertiesPanelProps {
+   selectedElementId: string | null;
+-  autoArrivalRate?: number;
+ }
+ 
+ // Shared styles (module-level so they aren't recreated each render)
+@@ -222,7 +221,7 @@ function LinesEditor({ lines, onRename, onSetTarget }: LinesEditorProps) {
+   );
+ }
+ 
+-export function PropertiesPanel({ selectedElementId, autoArrivalRate }: PropertiesPanelProps) {
++export function PropertiesPanel({ selectedElementId }: PropertiesPanelProps) {
+   const { layout, dispatch } = useLayout();
+ 
+   // Find the selected element across all types
+@@ -418,13 +417,13 @@ export function PropertiesPanel({ selectedElementId, autoArrivalRate }: Properti
+             />
+             <div style={{ ...fieldWrap, padding: "8px", background: "rgba(45, 90, 142, 0.1)", borderRadius: "4px" }}>
+               <span style={{ fontSize: "0.7rem", color: "#b0c8e0" }}>
+-                Material arrives at your Target Throughput rate
+-                {autoArrivalRate ? ` (${autoArrivalRate} units/hr)` : ""} by default. Use Advanced to simulate a limited supply.
++                Automatic feed is planned
++                using the line's share of demand and expected scrap. Use Advanced to set a raw supply rate.
+               </span>
+             </div>
+             <details style={{ marginTop: "6px" }}>
+               <summary style={{ fontSize: "0.75rem", color: "var(--app-accent, #a8c7e7)", cursor: "pointer", marginBottom: "6px" }}>Advanced</summary>
+-              <SimpleField label="Arrival Rate Override (units/hr)" fieldKey="arrival_rate" type="number" helpText={`Leave blank to auto-match Target Throughput (${autoArrivalRate ?? "auto"} units/hr). Set a value only to test limited supply.`} min={1} value={fv("arrival_rate")} onChange={handleChange} onSave={handleSave} />
++              <SimpleField label="Arrival Rate Override (units/hr)" fieldKey="arrival_rate" type="number" helpText="Raw units per hour before scrap. Leave blank to plan feed from finished-unit demand. Batch size sets how units arrive together." min={1} value={fv("arrival_rate")} onChange={handleChange} onSave={handleSave} />
+               <SimpleField label="Batch Size" fieldKey="batch_size" type="number" helpText="Number of units that arrive together each time (1 = single piece flow)" min={1} value={fv("batch_size")} onChange={handleChange} onSave={handleSave} />
+             </details>
+           </>
+diff --git a/frontend/src/pages/operations-assistant/factory-simulator/components/ResultsPanel.tsx b/frontend/src/pages/operations-assistant/factory-simulator/components/ResultsPanel.tsx
+index f1885635785104a8c4ff3638aba205d571ddc309..9d5a7ced41f03f55044a9a1f03f604774b696237 100644
+--- a/frontend/src/pages/operations-assistant/factory-simulator/components/ResultsPanel.tsx
++++ b/frontend/src/pages/operations-assistant/factory-simulator/components/ResultsPanel.tsx
+@@ -72,6 +72,7 @@ interface LineScope {
+   stations: StationMetrics[];
+   buffers: BufferMetrics[];
+   line_balance: LineBalanceMetrics;
++  nominal_serial_rate?: number | null;
+   throughput_gap_pct?: number | null;
+   operators_needed?: number;
+   operators_supplied?: number;
+@@ -107,7 +108,7 @@ function StationsVsTaktChart({
+   const chartHeight = 150;
+   const maxCycle = Math.max(
+     takt ?? 0,
+-    ...stations.map((s) => (Number.isFinite(s.effective_cycle_time) ? s.effective_cycle_time : 0))
++    ...stations.map((s) => (Number.isFinite(s.effective_cycle_time) ? s.effective_cycle_time / (s.parallel_slots ?? 1) : 0))
+   );
+   // Leave 10% headroom so the tallest bar or the takt line is not flush to the top.
+   const scaleMax = maxCycle > 0 ? maxCycle * 1.1 : 1;
+@@ -127,7 +128,7 @@ function StationsVsTaktChart({
+           />
+         )}
+         {stations.map((s) => {
+-          const ect = Number.isFinite(s.effective_cycle_time) ? s.effective_cycle_time : 0;
++          const ect = Number.isFinite(s.effective_cycle_time) ? s.effective_cycle_time / (s.parallel_slots ?? 1) : 0;
+           const overTakt = takt != null && ect > takt + 0.5;
+           const h = scaleMax > 0 ? Math.max(1, (ect / scaleMax) * chartHeight) : 1;
+           return (
+@@ -192,7 +193,9 @@ function LineSection({
+   defaultOpen?: boolean;
+   showTimeSplitLegend?: boolean;
+ }) {
+-  const meetsTarget = scope.throughput >= targetThroughput * 0.98;
++  const meetsTarget = scope.throughput >= Math.round(targetThroughput * 10) / 10;
++  const outputLabel = scope.throughput.toLocaleString(undefined, { maximumFractionDigits: 1 });
++  const targetLabel = targetThroughput.toLocaleString(undefined, { maximumFractionDigits: 2 });
+   const gapPct = scope.throughput_gap_pct ?? 0;
+ 
+   // The single most-limiting station: prefer the engine's bottleneck flag,
+@@ -203,20 +206,19 @@ function LineSection({
+ 
+   // Best-possible throughput if the slowest station were the only limit
+   // (units/hr = 3600 / slowest effective cycle time).
+-  const slowest = scope.line_balance.slowest_station_cycle;
+-  const theoreticalMax = slowest > 0 ? 3600 / slowest : 0;
++  const theoreticalMax = scope.nominal_serial_rate ?? 0;
+ 
+   // Verdict
+   let verdict: string;
+   let verdictColor: string;
+   if (meetsTarget) {
+-    verdict = "This line can meet your demand.";
++    verdict = "This run met your demand.";
+     verdictColor = "#28a745";
+   } else if (constraint && constraintDiag) {
+-    verdict = `This line falls about ${gapPct.toFixed(0)}% short of demand. The hold-up is ${constraint.station_name} (${constraintDiag.tag.toLowerCase()}).`;
++    verdict = `This line falls about ${gapPct.toFixed(1)}% short of demand. The hold-up is ${constraint.station_name} (${constraintDiag.tag.toLowerCase()}).`;
+     verdictColor = "#dc3545";
+   } else {
+-    verdict = `This line falls about ${gapPct.toFixed(0)}% short of demand.`;
++    verdict = `This line falls about ${gapPct.toFixed(1)}% short of demand.`;
+     verdictColor = "#dc3545";
+   }
+ 
+@@ -229,8 +231,8 @@ function LineSection({
+       {/* 1. Headline verdict */}
+       <div style={{ padding: "12px", borderRadius: "8px", background: `${verdictColor}22`, border: `1px solid ${verdictColor}66`, marginBottom: "12px" }}>
+         <div style={{ display: "flex", alignItems: "baseline", gap: "6px", marginBottom: "4px" }}>
+-          <span style={{ fontSize: "1.4rem", fontWeight: 700, color: verdictColor }}>{scope.throughput.toFixed(0)}</span>
+-          <span style={{ fontSize: "0.8rem", color: "#b0c8e0" }}>/ {targetThroughput.toFixed(0)} units/hr needed</span>
++          <span style={{ fontSize: "1.4rem", fontWeight: 700, color: verdictColor }}>{outputLabel}</span>
++          <span style={{ fontSize: "0.8rem", color: "#b0c8e0" }}>/ {targetLabel} units/hr needed</span>
+         </div>
+         <p style={{ fontSize: "0.75rem", color: "#e0e8f0", margin: 0, lineHeight: 1.4 }}>{verdict}</p>
+       </div>
+@@ -239,15 +241,15 @@ function LineSection({
+       <div style={cardStyle}>
+         <div style={metricRow}>
+           <span style={labelStyle}>Producing now <HelpIcon text="Units per hour this line actually finishes in the simulation." /></span>
+-          <span style={valueStyle}>{scope.throughput.toFixed(0)} /hr</span>
++          <span style={valueStyle}>{outputLabel} /hr</span>
+         </div>
+         <div style={metricRow}>
+           <span style={labelStyle}>Demand needs <HelpIcon text="Units per hour required to meet your daily demand at the takt pace." /></span>
+-          <span style={valueStyle}>{targetThroughput.toFixed(0)} /hr</span>
++          <span style={valueStyle}>{targetLabel} /hr</span>
+         </div>
+         {theoreticalMax > 0 && (
+           <div style={metricRow}>
+-            <span style={labelStyle}>Line ceiling <HelpIcon text="The fastest this line could ever run, set by its slowest station. A line can never produce faster than its slowest step, so this is the upper limit (3600 seconds divided by the slowest station's time per unit). If this number is already below what demand needs, then rebalancing or moving operators will not be enough on its own. You would have to make the slowest station faster or add a second one." /></span>
++            <span style={labelStyle}>Line ceiling <HelpIcon text="Nominal throughput on a serial route from current task assignments and parallel slots. Labor, scrap, downtime and flow can lower actual output." /></span>
+             <span style={{ ...valueStyle, color: theoreticalMax >= targetThroughput ? "#28a745" : "#dc3545" }}>{theoreticalMax.toFixed(0)} /hr</span>
+           </div>
+         )}
+@@ -306,7 +308,7 @@ function LineSection({
+                     demand requires); over 100% means it cannot keep pace with
+                     demand even in theory, a true capacity constraint. */}
+                 {(() => {
+-                  const taktUtil = takt != null && takt > 0 ? (sm.effective_cycle_time / takt) * 100 : null;
++                  const taktUtil = takt != null && takt > 0 ? (sm.effective_cycle_time / ((sm.parallel_slots ?? 1) * takt)) * 100 : null;
+                   const overCapacity = taktUtil != null && taktUtil > 100;
+                   return (
+                     <div style={{ display: "flex", flexWrap: "wrap", gap: "4px 14px", margin: "0 0 4px 0", fontSize: "0.68rem" }}>
+@@ -320,7 +322,7 @@ function LineSection({
+                         <span style={{ color: taktUtil == null ? "#8898c8" : overCapacity ? "#ff6b7a" : "#28a745", fontWeight: 600 }}>
+                           {taktUtil == null ? "-" : `${taktUtil.toFixed(0)}%`}
+                         </span>
+-                        <HelpIcon text="Effective cycle time as a percent of takt, the capacity demand requires. Over 100% means the station cannot keep pace with demand even in theory and is a true capacity constraint, independent of flow losses." />
++                        <HelpIcon text="Effective cycle time divided across parallel slots, as a percent of takt. This is a nominal station load before material, labor and flow effects." />
+                       </span>
+                     </div>
+                   );
+diff --git a/frontend/src/pages/operations-assistant/factory-simulator/context/LayoutContext.tsx b/frontend/src/pages/operations-assistant/factory-simulator/context/LayoutContext.tsx
+index 188cf8875dd12ec7da56af1d2ccc677c23e1e54c..8228ccdfe9c4bcaad39cca39722748279b072eb4 100644
+--- a/frontend/src/pages/operations-assistant/factory-simulator/context/LayoutContext.tsx
++++ b/frontend/src/pages/operations-assistant/factory-simulator/context/LayoutContext.tsx
+@@ -59,7 +59,7 @@ function layoutReducer(state: LayoutState, action: LayoutAction): LayoutState {
+       return { ...state, layout: { ...layout, sinks: [...layout.sinks, action.sink] } };
+ 
+     case "ADD_OPERATOR_POOL":
+-      return { ...state, layout: { ...layout, operator_pools: [...layout.operator_pools, action.pool] } };
++      return { ...state, layout: { ...layout, applied_operator_count: undefined, operator_pools: [...layout.operator_pools, action.pool] } };
+ 
+     case "MOVE_ELEMENT": {
+       const { id, x, y } = action;
+@@ -86,6 +86,8 @@ function layoutReducer(state: LayoutState, action: LayoutAction): LayoutState {
+           stations: layout.stations.map((s) => (s.id === id ? { ...s, ...updates } as any : s)),
+           buffers: layout.buffers.map((b) => (b.id === id ? { ...b, ...updates } as any : b)),
+           sinks: layout.sinks.map((s) => (s.id === id ? { ...s, ...updates } as any : s)),
++          applied_operator_count: "count" in updates && layout.operator_pools.some(p => p.id === id)
++            ? undefined : layout.applied_operator_count,
+           operator_pools: layout.operator_pools.map((p) => (p.id === id ? { ...p, ...updates } as any : p)),
+         },
+       };
+@@ -130,6 +132,7 @@ function layoutReducer(state: LayoutState, action: LayoutAction): LayoutState {
+           sources: layout.sources.filter((s) => s.id !== id),
+           buffers: layout.buffers.filter((b) => b.id !== id),
+           sinks: layout.sinks.filter((s) => s.id !== id),
++          applied_operator_count: layout.operator_pools.some(p => p.id === id) ? undefined : layout.applied_operator_count,
+           operator_pools: layout.operator_pools.filter((p) => p.id !== id),
+           // Cascade-delete connections referencing deleted element
+           connections: layout.connections.filter(
+@@ -335,6 +338,7 @@ function layoutReducer(state: LayoutState, action: LayoutAction): LayoutState {
+     case "REMOVE_FLOOR_PLAN":
+       return { ...state, layout: { ...layout, floor_plan: undefined } };
+ 
++    case "APPLY_OPTIMIZATION":
+     case "LOAD_LAYOUT":
+       return { ...state, layout: action.layout };
+ 
+diff --git a/frontend/src/pages/operations-assistant/factory-simulator/diagnosis.ts b/frontend/src/pages/operations-assistant/factory-simulator/diagnosis.ts
+index 253f2b6db8f6bdd4b09298d704a06886a37448af..28ab1a824320e9b262517913b827ba5f85a30ee1 100644
+--- a/frontend/src/pages/operations-assistant/factory-simulator/diagnosis.ts
++++ b/frontend/src/pages/operations-assistant/factory-simulator/diagnosis.ts
+@@ -25,11 +25,12 @@ export type StationProblem = {
+  */
+ export function diagnoseStation(sm: StationMetrics, taktTime: number | null): StationProblem {
+   // Over takt: the station simply can't keep pace with demand, the real bottleneck.
+-  if (taktTime && sm.effective_cycle_time > taktTime + 0.5) {
++  const secondsPerUnit = sm.effective_cycle_time / (sm.parallel_slots ?? 1);
++  if (taktTime && secondsPerUnit > taktTime + 0.5) {
+     return {
+       tag: "Over takt",
+       color: "#dc3545",
+-      explain: `Takes ${sm.effective_cycle_time.toFixed(0)}s per unit but only ${taktTime.toFixed(0)}s is allowed. This station sets the pace of the whole line.`,
++      explain: `Takes ${secondsPerUnit.toFixed(0)}s per unit across its slots. The demand pace allows ${taktTime.toFixed(0)}s.`,
+     };
+   }
+   if (sm.down_pct >= 10) {
+@@ -79,7 +80,8 @@ export function diagnoseStation(sm: StationMetrics, taktTime: number | null): St
+  * understands the mark instead of just seeing it.
+  */
+ export function bottleneckReason(sm: StationMetrics, taktTime: number | null): string {
+-  if (taktTime && sm.effective_cycle_time > taktTime + 0.5) {
++  const secondsPerUnit = sm.effective_cycle_time / (sm.parallel_slots ?? 1);
++  if (taktTime && secondsPerUnit > taktTime + 0.5) {
+     return `It is the slowest step on the line: ${sm.effective_cycle_time.toFixed(0)}s per unit against a ${taktTime.toFixed(0)}s target, so it sets the pace everything else waits on.`;
+   }
+   if (sm.down_pct >= 10) {
+diff --git a/frontend/src/pages/operations-assistant/factory-simulator/types/index.ts b/frontend/src/pages/operations-assistant/factory-simulator/types/index.ts
+index 95172af9ab404e625ef648170102b23eff4de0e3..0633f5d202e287a010831e3966627d933c6e1343 100644
+--- a/frontend/src/pages/operations-assistant/factory-simulator/types/index.ts
++++ b/frontend/src/pages/operations-assistant/factory-simulator/types/index.ts
+@@ -31,7 +31,7 @@ export interface Source {
+   element_type: "source";
+   x: number;
+   y: number;
+-  arrival_rate: number;       // units per hour
++  arrival_rate: number;       // raw units per hour, zero for automatic feed
+   batch_size: number;         // units per arrival (default 1)
+   variability: number;        // 0-1 (0=constant, 1=high)
+   split_mode?: SplitMode;     // routing when 2+ outgoing connections
+@@ -124,6 +124,7 @@ export interface Layout {
+   buffers: Buffer[];
+   sinks: Sink[];
+   operator_pools: OperatorPool[];
++  applied_operator_count?: number | null;
+   connections: Connection[];
+   lines?: LineInfo[];
+   floor_plan?: FloorPlan;
+@@ -156,6 +157,7 @@ export interface LineTimeShare {
+ export interface StationMetrics {
+   station_id: string;
+   station_name: string;
++  parallel_slots?: number;
+   utilization: number;
+   avg_queue_length: number;
+   max_queue_length: number;
+@@ -252,6 +254,8 @@ export interface PerLineResult {
+ 
+ export interface SimulationResult {
+   throughput: number;
++  source_raw_rates?: Record<string, number>;
++  nominal_serial_rate?: number | null;
+   avg_lead_time: number;
+   wip_total: number;
+   value_added_ratio: number;
+@@ -339,7 +343,7 @@ export type LayoutAction =
+   | { type: "DELETE_CONNECTION"; id: string }
+   | { type: "SET_FLOOR_PLAN"; floorPlan: FloorPlan }
+   | { type: "REMOVE_FLOOR_PLAN" }
+-  | { type: "LOAD_LAYOUT"; layout: Layout }
++  | { type: "LOAD_LAYOUT" | "APPLY_OPTIMIZATION"; layout: Layout }
+   | { type: "CLEAR" }
+   | { type: "SAVE_SCENARIO"; result: SimulationResult }
+   | { type: "DELETE_SCENARIO"; id: string }
+@@ -383,7 +387,7 @@ export interface OptimizeConstraints {
+ 
+ /** One plain-language difference between the current and proposed layout. */
+ export interface ChangeListItem {
+-  kind: "operation_move" | "operator_delta" | "machine_delta";
++  kind: "operation_move" | "operator_delta" | "machine_delta" | "slot_delta" | "sequence_change";
+   station_id: string;
+   station_name: string;
+   operation_name?: string | null;      // for operation_move
+@@ -410,6 +414,15 @@ export interface OptimizeRequest {
+ }
+ 
+ /** The Auto-Optimize response. */
++export interface DemandCheck {
++  scope: string;
++  target_units_per_hour: number;
++  current_units_per_hour: number;
++  proposed_units_per_hour: number | null;
++  max_shortfall_units_per_hour: number;
++  attainment: "met" | "within_sample_resolution" | "shortfall";
++}
++
+ export interface OptimizeResponse {
+   status: OptimizeStatus;
+   proposed_layout?: Layout | null;
+@@ -418,5 +431,8 @@ export interface OptimizeResponse {
+   change_list: ChangeListItem[];
+   optimality_gap_pct?: number | null;      // 0.00..100.00 for feasible_timeout
+   binding_category?: "takt_capacity" | "operator_cap" | "machine_cap" | "locks" | null;
++  verification?: "serial_milp" | "resource_search" | null;
++  paired_runs?: number | null;
++  demand_checks?: DemandCheck[];
+   message: string;
+ }
+diff --git a/frontend/src/pages/operations-assistant/factory-simulator/utils/applyOptimize.ts b/frontend/src/pages/operations-assistant/factory-simulator/utils/applyOptimize.ts
+index 4c4016452b19d25c766e8cfc553f39db40a6616f..a0dcbe5a849e1cfcb81993abf94ff23cad525d07 100644
+--- a/frontend/src/pages/operations-assistant/factory-simulator/utils/applyOptimize.ts
++++ b/frontend/src/pages/operations-assistant/factory-simulator/utils/applyOptimize.ts
+@@ -1,45 +1,4 @@
+-/**
+- * applyOptimize: pure helpers that turn an Auto-Optimize proposal into the set
+- * of LayoutContext reducer dispatches that apply it to the canvas (Req 9.2 to
+- * 9.8).
+- *
+- * The apply contract, stated once here and relied on by both the page wiring
+- * and the required apply tests (task 16.3):
+- *
+- *   - Only three station fields are ever written: operations (the station
+- *     contents / operation-to-station assignment, Req 9.2), operators_required
+- *     (the station operator count, Req 9.3), and num_machines (the station
+- *     machine count, Req 9.3). Each is carried straight off the matching
+- *     station in the proposed layout.
+- *   - x and y are NEVER written. Every dispatch is an UPDATE_ELEMENT whose
+- *     updates object contains only the three fields above, and UPDATE_ELEMENT
+- *     merges updates into the matched element without touching any field not in
+- *     the updates object, so station positions are preserved with zero change
+- *     in coordinate values (Req 9.4). This is the key mechanism the no-mutation
+- *     and position-preservation guarantees rest on.
+- *   - Stations are matched BY id between the proposed layout and the current
+- *     layout. A proposed station with no matching current station id is skipped
+- *     (there is nothing on the canvas to update), so apply never creates or
+- *     deletes a box; it only updates existing station contents and counts.
+- *   - Everything else is preserved by omission. Station names, reliability,
+- *     scrap_rate, setup_time, variability, line_ids, shared_schedule, and every
+- *     other station field, as well as connections, lines, sources, sinks,
+- *     buffers, and operator pools, are never included in a dispatch, so they are
+- *     left exactly as they are on the current canvas (Req 9.5).
+- *
+- * The flow is deliberately split into a pure planning step (buildApplyActions)
+- * and a thin dispatch step (applyOptimizeProposal). Computing the full list of
+- * dispatches first lets the caller apply all or none: if planning cannot
+- * produce a usable set of actions the caller performs none and leaves the
+- * canvas unchanged (Req 9.7). The planning step is pure over its inputs, so the
+- * apply tests can assert the exact dispatches and then run them through the real
+- * reducer.
+- *
+- * This file follows the project rule that no em dashes or en dashes appear
+- * anywhere; only ASCII hyphens are used, in code, comments, and strings.
+- *
+- * Requirements: 9.2, 9.3, 9.4, 9.5, 9.6, 9.7.
+- */
++/** Build a narrow, atomic simulator layout update for an accepted proposal. */
+ 
+ import type { Layout, LayoutAction, Station } from "../types";
+ 
+@@ -105,26 +64,7 @@ export function buildApplyActions(
+   return actions;
+ }
+ 
+-/**
+- * Apply an Auto-Optimize proposal to the canvas through the LayoutContext
+- * reducer (Req 9.2 to 9.7). It plans the full set of dispatches first, then,
+- * only if planning produced a usable result, dispatches them all.
+- *
+- * Returns true when the proposal was applied (including the valid no-op case
+- * where the proposal equals the current layout and there is nothing to change),
+- * and false when it could not be applied so the caller must leave the canvas
+- * unchanged and show an apply-did-not-complete error (Req 9.7).
+- *
+- * Transactional intent (Req 9.7): all planning happens before any dispatch. If
+- * planning throws, nothing has been dispatched yet, so the canvas is untouched
+- * and the function reports failure. There is no partial-apply window: the only
+- * dispatches are the UPDATE_ELEMENT actions, each of which merges its three
+- * fields independently, and they are only reached once the full plan exists.
+- *
+- * A missing proposed layout (for example a non-reviewable status) is treated as
+- * nothing to apply and reported as a failure so the caller does not close the
+- * review as if an apply succeeded.
+- */
++/** Install station resource changes and the shared workforce in one reducer dispatch. */
+ export function applyOptimizeProposal(
+   currentLayout: Layout,
+   proposedLayout: Layout | null | undefined,
+@@ -140,13 +80,16 @@ export function applyOptimizeProposal(
+     return false;
+   }
+ 
+-  // Dispatch the full plan. ApplyAction is structurally a LayoutAction
+-  // (UPDATE_ELEMENT with a Partial<CanvasElement> updates), so each is a valid
+-  // reducer action; the narrow StationApplyUpdates shape guarantees x and y are
+-  // never present in updates.
+-  for (const action of actions) {
+-    dispatch(action);
+-  }
+-
++  const updates = new Map(actions.map(action => [action.id, action.updates]));
++  const workforce = proposedLayout.applied_operator_count;
++  if (workforce != null && (!Number.isSafeInteger(workforce) || workforce < 0)) return false;
++  dispatch({
++    type: "APPLY_OPTIMIZATION",
++    layout: {
++      ...currentLayout,
++      ...(workforce != null ? { applied_operator_count: workforce } : {}),
++      stations: currentLayout.stations.map(station => ({ ...station, ...updates.get(station.id) })),
++    },
++  });
+   return true;
+ }
+diff --git a/frontend/src/pages/operations-assistant/factory-simulator/utils/layoutSerializer.ts b/frontend/src/pages/operations-assistant/factory-simulator/utils/layoutSerializer.ts
+index d3b5f45d6f10e630701f59c70bc13ca03e1a6390..7b13b7db5e71f469e54ad85a4f598cee2d8a1e95 100644
+--- a/frontend/src/pages/operations-assistant/factory-simulator/utils/layoutSerializer.ts
++++ b/frontend/src/pages/operations-assistant/factory-simulator/utils/layoutSerializer.ts
+@@ -108,6 +108,9 @@ export function parseLayout(json: string): Layout | { error: string } {
+     sinks: Array.isArray(obj.sinks) ? (obj.sinks as Layout['sinks']) : [],
+     operator_pools: Array.isArray(obj.operator_pools) ? (obj.operator_pools as Layout['operator_pools']) : [],
+     connections: Array.isArray(obj.connections) ? (obj.connections as Layout['connections']) : [],
++    ...(typeof obj.applied_operator_count === "number" && Number.isSafeInteger(obj.applied_operator_count) &&
++      obj.applied_operator_count >= 0 ? { applied_operator_count: obj.applied_operator_count } : {}),
++    ...(Array.isArray(obj.lines) ? { lines: obj.lines as Layout["lines"] } : {}),
+     floor_plan: obj.floor_plan as Layout['floor_plan'],
+   };
+ 
