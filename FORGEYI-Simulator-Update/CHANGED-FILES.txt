@@ -1,0 +1,9 @@
+M	backend/app/optimization/resource_search.py
+M	backend/app/simulation/demand.py
+M	backend/app/simulation/engine.py
+M	backend/app/simulation/serializer.py
+M	backend/app/simulation/validator.py
+M	backend/tests/optimization/test_demand_expansion.py
+M	backend/tests/optimization/test_full_scope_workflow.py
+A	backend/tests/simulation/test_simulator_audit.py
+M	frontend/src/pages/operations-assistant/factory-simulator/components/FullScopeWorkflow.test.jsx

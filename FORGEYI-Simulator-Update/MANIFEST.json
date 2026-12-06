@@ -1,0 +1,47 @@
+[
+  {
+    "path": "backend/app/optimization/resource_search.py",
+    "status": "M",
+    "sha256": "59ef4c9264a5badd1f042a69cda53950572ccbe78bab3b5f2cff04096a9219ce"
+  },
+  {
+    "path": "backend/app/simulation/demand.py",
+    "status": "M",
+    "sha256": "3277daa8abad730e2629e84a215254facc05202b3b1ca1ab0e7b245a69e2865b"
+  },
+  {
+    "path": "backend/app/simulation/engine.py",
+    "status": "M",
+    "sha256": "6b487c1faaeb4769d7ddb9b5762a22f6737fdcd5e199bfb232c3015876be2923"
+  },
+  {
+    "path": "backend/app/simulation/serializer.py",
+    "status": "M",
+    "sha256": "61a6a6ad25f9058b2adaf894e543f74afab68617aa763170573d53431b48b730"
+  },
+  {
+    "path": "backend/app/simulation/validator.py",
+    "status": "M",
+    "sha256": "6253025ee558e9d0859cbd7249fa91d31187a0e93c8765501abf1792260f2778"
+  },
+  {
+    "path": "backend/tests/optimization/test_demand_expansion.py",
+    "status": "M",
+    "sha256": "80aad586ec0d507ece9989aaf2ac75999543662f0e950866c43cb7a4ae4f7a96"
+  },
+  {
+    "path": "backend/tests/optimization/test_full_scope_workflow.py",
+    "status": "M",
+    "sha256": "e6c73f139ae81519f133a0f4da902fa37e3e07e78c13d30ddfe4c3e2c1487dbf"
+  },
+  {
+    "path": "backend/tests/simulation/test_simulator_audit.py",
+    "status": "A",
+    "sha256": "94e95c518a1d8601437d8178f0bf31f6d5300a902e31159f5ef8581dc3e555a6"
+  },
+  {
+    "path": "frontend/src/pages/operations-assistant/factory-simulator/components/FullScopeWorkflow.test.jsx",
+    "status": "M",
+    "sha256": "1304190e0e9bcece5f70aa419b30febdf6db5a1598765f3ee2ea7abeb3238ea0"
+  }
+]
