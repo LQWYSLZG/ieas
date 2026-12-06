@@ -3,7 +3,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 import math
 
-from .lines import LineAssignment, line_effective_target
+from .lines import LineAssignment
 from .models import Layout, SimulationConfig
 
 MAX_AUTO_RAW_PER_HOUR = 20_000
@@ -20,32 +20,20 @@ class DemandPlan:
 
 def plan_demand(layout: Layout, config: SimulationConfig, assignment: LineAssignment) -> DemandPlan:
     facility = config.target_throughput or (3600 / config.takt_time if config.takt_time else 0)
+    lines = {line.line_id: line.target_throughput if line.target_throughput is not None else
+             (3600 / line.takt_time if line.takt_time else 0) for line in assignment.lines}
     if layout.source_feed_mode == "original":
         batch_rates = {s.id: s.arrival_rate or config.target_throughput or 1e6 for s in layout.sources}
         raw_rates = {s.id: batch_rates[s.id] * s.batch_size for s in layout.sources}
-        targets = {line.line_id: line_effective_target(line, facility) or 0 for line in assignment.lines}
-        return DemandPlan(facility, targets, raw_rates, batch_rates)
+        for line in assignment.lines:
+            if line.target_throughput is None and line.takt_time is None:
+                lines[line.line_id] = facility
+        return DemandPlan(facility, lines, raw_rates, batch_rates)
     # Explicit line demand is independent of the facility goal. Any unassigned
     # portion of the facility goal is apportioned once, across unspecified lines.
-    lines = {line.line_id: line.target_throughput if line.target_throughput is not None else
-             (3600 / line.takt_time if line.takt_time else 0) for line in assignment.lines}
     by_line = defaultdict(list)
     for source in layout.sources:
         by_line[assignment.element_lines[source.id][0]].append(source)
-    unspecified = [line.line_id for line in assignment.lines if line.line_id in by_line
-                   and line.target_throughput is None and line.takt_time is None]
-    extra = max(0, facility - sum(lines.values()))
-    for line_id in unspecified:
-        lines[line_id] = extra / len(unspecified)
-
-    feed_goals = dict(lines)
-    if not unspecified and extra:
-        # Explicit targets remain minima. Allocate additional facility feed to
-        # lines whose auto sources can actually raise their supply.
-        flexible = [key for key, sources in by_line.items() if any(s.arrival_rate == 0 for s in sources)]
-        for key in flexible:
-            feed_goals[key] += extra / len(flexible)
-
     station_yield = {s.id: 1 - s.scrap_rate / 100 for s in layout.stations}
     outgoing = defaultdict(list)
     for edge in layout.connections:
@@ -67,20 +55,37 @@ def plan_demand(layout: Layout, config: SimulationConfig, assignment: LineAssign
                 pending.extend(outgoing[item])
         return quality
 
-    raw_rates = {}
+    yields = {source.id: route_yield(source.id) for source in layout.sources}
+    supplied = {line_id: sum(s.arrival_rate * yields[s.id] for s in sources)
+                for line_id, sources in by_line.items()}
+    flexible = [line_id for line_id, sources in by_line.items() if any(s.arrival_rate == 0 for s in sources)]
+    unspecified = [line.line_id for line in assignment.lines if line.line_id in by_line
+                   and line.target_throughput is None and line.takt_time is None]
+    extra = max(0, facility - sum(lines.values()))
+    fixed_supply = sum(supplied[line_id] for line_id in unspecified)
+    credit = min(1, extra / fixed_supply) if fixed_supply else 0
+    for line_id in unspecified:
+        lines[line_id] = supplied[line_id] * credit
+    residual = max(0, extra - fixed_supply)
+    flexible_unspecified = [line_id for line_id in unspecified if line_id in flexible]
+    for line_id in flexible_unspecified:
+        lines[line_id] += residual / len(flexible_unspecified)
+
+    feed_goals = dict(lines)
+    if not flexible_unspecified:
+        # Explicit line targets remain service minima. Where needed, allocate
+        # remaining factory feed only to lines that have an automatic source.
+        for line_id in flexible:
+            feed_goals[line_id] += residual / len(flexible)
+
+    raw_rates = {s.id: s.arrival_rate for s in layout.sources if s.arrival_rate > 0}
     horizon = (config.duration_seconds - config.warmup_seconds) / 3600
     for line_id, sources in by_line.items():
         goal = feed_goals[line_id]
         auto = [s for s in sources if s.arrival_rate == 0]
-        yields = {s.id: route_yield(s.id) for s in sources}
-        supplied = 0.0
-        for source in sources:
-            if source.arrival_rate > 0:
-                raw_rates[source.id] = source.arrival_rate
-                supplied += source.arrival_rate * yields[source.id]
         if not auto:
             continue
-        assigned = max(0, goal - supplied) / len(auto)
+        assigned = max(0, goal - supplied[line_id]) / len(auto)
         for source in auto:
             estimated_yield = yields[source.id]
             if facility == 0 and not any(lines.values()):

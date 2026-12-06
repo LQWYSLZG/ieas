@@ -2,14 +2,16 @@
 from copy import deepcopy
 from itertools import product
 import json
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.optimization.resource_search import keeps_service
 from app.simulation.engine import run_simulation
 from app.simulation.models import Layout, SimulationConfig
-from tests.optimization.test_full_scope_workflow import build, operation, post, sink, source, station
+from tests.optimization.test_full_scope_workflow import build, fixed_demand_savings_case, operation, post, sink, source, station
 
 PRODUCTIVE_SECONDS = 7.5 * 3600
 TEST_SEEDS = (12345, 17291, 24107)
@@ -178,6 +180,46 @@ def test_same_line_automatic_sources_do_not_duplicate_global_demand():
     assert 40 <= loaded["source_raw_rates"]["feed"] < 40.14
     assert 40 <= loaded["source_raw_rates"]["second"] < 40.28
     assert loaded["throughput"] == pytest.approx(80,abs=.4)
+
+
+@pytest.mark.parametrize(("daily", "attainment"), [(300, "met"), (600, "shortfall")])
+def test_fixed_demand_savings_preserve_throughput(daily, attainment):
+    # At 60 raw units/hour, a 20-second station can keep up with one
+    # machine and one operator. A second machine and operator cannot
+    # close the 80-unit/hour target's materials shortfall.
+    layout = fixed_demand_savings_case()
+    config = settings(daily)
+    with TestClient(app) as client:
+        result = post(client, "optimize", layout, config, constraints={})
+        proposed = result["proposed_layout"]
+        assert proposed is not None, result["message"]
+        assert proposed["applied_operator_count"] == 1
+        assert proposed["stations"][0]["num_machines"] == 1
+        assert result["demand_checks"][0]["attainment"] == attainment
+        if attainment == "shortfall":
+            assert result["demand_checks"][0]["max_shortfall_units_per_hour"] == 20
+            assert "without increasing the measured shortfall" in result["message"]
+        for seed in TEST_SEEDS:
+            pair = {**config, "seed": seed}
+            before = post(client, "run", layout, pair)
+            replay = post(client, "run", proposed, pair)
+            assert replay["throughput"] == before["throughput"] == 60
+            assert replay["total_operators"] == 1
+            assert replay["source_raw_rates"] == before["source_raw_rates"]
+
+
+def test_savings_cannot_worsen_an_existing_line_shortfall():
+    before = SimpleNamespace(throughput=100, lines=[
+        SimpleNamespace(line_id="a", throughput=60),
+        SimpleNamespace(line_id="b", throughput=40),
+    ])
+    shifted = SimpleNamespace(throughput=100, lines=[
+        SimpleNamespace(line_id="a", throughput=60.1),
+        SimpleNamespace(line_id="b", throughput=39.9),
+    ])
+    targets = {None: 100, "a": 50, "b": 50}
+    assert keeps_service(before, before, targets, resolution=.15)
+    assert not keeps_service(before, shifted, targets, resolution=.15)
 
 
 if __name__ == "__main__":

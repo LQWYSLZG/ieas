@@ -188,6 +188,9 @@ def validate_layout(layout: Layout) -> list[str]:
         errors.append("At least one Station is required to process material.")
 
     # ── Referential integrity + self-loops (preserved) ──────────────────────
+    source_ids = {s.id for s in layout.sources}
+    sink_ids = {s.id for s in layout.sinks}
+    pool_ids = {p.id for p in layout.operator_pools}
     for conn in layout.connections:
         if conn.source_id not in all_ids:
             errors.append(f"Connection references non-existent element: {conn.source_id}")
@@ -195,6 +198,12 @@ def validate_layout(layout: Layout) -> list[str]:
             errors.append(f"Connection references non-existent element: {conn.target_id}")
         if conn.source_id == conn.target_id:
             errors.append(f"Connection cannot loop to same element: {conn.source_id}")
+        if conn.source_id in pool_ids or conn.target_id in pool_ids:
+            errors.append(f"Connection '{conn.id}' cannot carry material through an Operator Pool.")
+        elif conn.source_id in sink_ids:
+            errors.append(f"Connection '{conn.id}' starts at a Sink, which only receives material.")
+        elif conn.target_id in source_ids:
+            errors.append(f"Connection '{conn.id}' ends at a Source, which only supplies material.")
 
     # ── Effective cycle time (Req 12.6, 11.7) ───────────────────────────────
     # A Station is invalid when its Effective_Cycle_Time is zero/blank/non-positive,
@@ -283,8 +292,6 @@ def validate_layout(layout: Layout) -> list[str]:
     # reachable from any Source, material cannot flow. When at least one path
     # exists, this check adds nothing (12.11). Only run when at least one Source
     # and one Sink exist so we don't duplicate the presence-check noise (12.2/12.3).
-    source_ids = {s.id for s in layout.sources}
-    sink_ids = {s.id for s in layout.sinks}
     if source_ids and sink_ids:
         if not _source_can_reach_sink(adjacency, source_ids, sink_ids):
             errors.append("Material cannot flow from a Source to a Sink")

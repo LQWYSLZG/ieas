@@ -92,6 +92,12 @@ def tradeoff_case():
         sources=[{**source(rate=60), "batch_size":2}])
 
 
+def fixed_demand_savings_case():
+    return build([station("prep", 2, ops=[operation("Process", 20, 1)])],
+                 [("feed", "prep"), ("prep", "done")],
+                 sources=[source(rate=60)], workers=2)
+
+
 @pytest.mark.parametrize("weights, expected", [
     ((1,1), (1,3)), ((3,1), (1,3)), ((1,3), (2,2)),
 ])
@@ -213,10 +219,12 @@ def test_budget_expiry_has_no_unverified_result(monkeypatch):
         result = post(client,"optimize",cases()["C"],constraints={"operator_weight":3})
     assert result["status"] == "no_feasible_timeout"
     assert result["optimality_gap_pct"] is None and result["proposed_layout"] is None
+    assert "limit of 0 candidate allocations" in result["message"]
+    assert "no verified improvement" in result["message"]
 
 if __name__ == "__main__":
     import sys
 
-    examples = {**cases(), "L": tradeoff_case()}
+    examples = {**cases(), "L": tradeoff_case(), "fixed-shortfall": fixed_demand_savings_case()}
     json.dump({key: Layout.model_validate(layout).model_dump(mode="json")
                for key, layout in examples.items()}, sys.stdout)

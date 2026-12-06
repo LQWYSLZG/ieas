@@ -94,7 +94,11 @@ def keeps_service(before, after, targets, resolution):
     for key, rate in old.items():
         target = targets.get(key, 0)
         needed = target - min(resolution, target * 0.01)
-        if new.get(key, 0) + 1e-8 < max(rate * KEEP, needed if rate >= needed else 0):
+        # Protect existing service exactly when this scope is already short.
+        # Otherwise preserve the target within measurement resolution and
+        # allow the existing tolerance on baseline throughput.
+        floor = rate if target > 0 and rate < needed else max(rate * KEEP, needed)
+        if new.get(key, 0) + 1e-8 < floor:
             return False
     return True
 
@@ -260,8 +264,9 @@ def optimize_resources(layout, constraints, config, result_type):
     worker_limit = min(operator_cap, max(worker_min, start_workers) + MAX_WORKER_INCREASE) if operator_cap is not None else max(worker_min, start_workers) + MAX_WORKER_INCREASE
     winner = None
     evaluated = set()
-    search_stopped = False
+    search_limit = None
     serial_status = None
+    serial_unavailable = False
     candidates = 0
 
     def consider(template, counts, workers, proof=None):
@@ -273,8 +278,10 @@ def optimize_resources(layout, constraints, config, result_type):
         key = counts, workers, orders
         if key in evaluated:
             return False
-        if candidates >= CANDIDATE_LIMIT or monotonic() >= deadline:
-            raise SimulationBudgetExceeded("The candidate search reached its interactive limit.")
+        if candidates >= CANDIDATE_LIMIT:
+            raise SimulationBudgetExceeded(f"Reached the limit of {CANDIDATE_LIMIT} candidate allocations.")
+        if monotonic() >= deadline:
+            raise SimulationBudgetExceeded("Reached the interactive search time limit.")
         evaluated.add(key)
         candidates += 1
         proposal = template.model_copy(update={"applied_operator_count": workers, "stations": [
@@ -300,12 +307,13 @@ def optimize_resources(layout, constraints, config, result_type):
         changes = resource_changes(layout, proposal, start_workers, workers)
         if not changes:
             return False
-        if baseline_valid and gap_score >= baseline_gap - 1e-8 and score >= baseline_cost:
-            # Explicit same-station ordering is a corrective decision, even when resource count ties.
-            if not any(item.kind == "sequence_change" for item in changes):
+        if baseline_valid:
+            if gap_score > baseline_gap + 1e-8:
                 return False
-        if baseline_gap > 0 and gap_score >= baseline_gap - 1e-8 and baseline_valid:
-            return False
+            if gap_score >= baseline_gap - 1e-8 and score >= baseline_cost:
+                reorders = any(item.kind == "sequence_change" for item in changes)
+                if baseline_gap > 0 or not reorders:
+                    return False
         movement = sum(item.kind == "operation_move" for item in changes)
         candidate_checks = checks(samples)
         # If the current factory is undersized, prefer a fully proven target
@@ -344,6 +352,7 @@ def optimize_resources(layout, constraints, config, result_type):
                     solution = study_solver.solve(model, variant="B", time_limit_s=min(15, max(0.1, deadline - monotonic())))
                 except PulpSolverError:
                     solution = {"status": "no_feasible_timeout"}
+                    serial_unavailable = True
                 serial_status = solution["status"]
                 if serial_status in ("optimal", "feasible_timeout"):
                     try:
@@ -421,13 +430,15 @@ def optimize_resources(layout, constraints, config, result_type):
                     consider(fixed, anchor, pool - 1)
                 if winner is None or winner[1] is active:
                     break
-    except SimulationBudgetExceeded:
-        search_stopped = True
+    except SimulationBudgetExceeded as error:
+        search_limit = str(error)
 
     if winner is None:
-        if serial_status == "no_feasible_timeout" or search_stopped:
+        if serial_status == "no_feasible_timeout" or search_limit:
+            reason = search_limit or ("The serial solver was unavailable." if serial_unavailable
+                                      else "The serial solver reached its time limit.")
             return result_type(status="no_feasible_timeout", before_metrics=before[0],
-                               message="The search limit was reached without a verified improvement. No changes were applied.",
+                               message=f"{reason} Started verifying {candidates} allocations and found no verified improvement.",
                                demand_checks=checks(), paired_runs=len(before))
         if not fixed_feasible:
             return result_type(status="infeasible", before_metrics=before[0], binding_category="locks",
@@ -444,11 +455,16 @@ def optimize_resources(layout, constraints, config, result_type):
     rank, proposal, samples, changes, proof, within_headroom = winner
     status, bound = proof if proof else ("feasible_timeout", None)
     assessment = checks(samples)
+    residual_shortfall = any(row.attainment == "shortfall" for row in assessment)
+    proposal_gap, _, proposal_cost, _, _ = rank
+    savings_with_shortfall = (baseline_gap > 0 and proposal_gap >= baseline_gap - 1e-8
+                             and proposal_cost < baseline_cost)
     message = ("Verified with three paired simulation seeds. "
                + ("The current factory falls short at the requested demand. This proposal adds capacity. "
                   if baseline_gap > 0 and any((c.delta or 0) > 0 for c in changes) else "")
-               + ("Best verified improvement. Some demand remains unmet. " if any(
-                   row.attainment == "shortfall" for row in assessment) else "")
+               + ("Some demand remains unmet. " if residual_shortfall else "")
+               + ("The proposal reduces resource cost without increasing the measured shortfall. "
+                  if residual_shortfall and savings_with_shortfall else "")
                + ("The best-effort plan increases utilization above the preferred ceiling at one or more stations. "
                   if not within_headroom else "")
                + ("Resource search returned the best candidate tested. "

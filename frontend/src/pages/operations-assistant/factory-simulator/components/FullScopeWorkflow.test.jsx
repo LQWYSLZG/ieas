@@ -17,6 +17,7 @@ const demandPath = process.env.FORGEYI_E2E_DEMAND;
 const demandFixtures = demandPath ? JSON.parse(readFileSync(demandPath, "utf8")) : {};
 const demandCases = Object.keys(demandFixtures).map(id => [id, "Balance both"]);
 const ids = ["A", "B", "C", "D", "E", "F", "G", "H", "I-round-robin", "I-priority", "J", "O"];
+if (fixtures["fixed-shortfall"]) ids.push("fixed-shortfall");
 
 function LoadExample({ layout }) {
   const { dispatch } = useLayout();
@@ -32,6 +33,7 @@ describe.skipIf(!api || !fixturePath)("real simulator optimization workflow", ()
   it.each([...ids.map(id => [id, "Balance both"]), ["L", "Balance both"], ["L", "Fewer operators"], ["L", "Fewer machines"], ...demandCases])(
     "%s with %s: simulate, review, discard, apply, and simulate again", async (id, focus) => {
       const demandCase = demandFixtures[id];
+      const fixedShortfall = id === "fixed-shortfall";
       const layout = demandCase?.layout ?? fixtures[id];
       const runs = [];
       const optimizations = [];
@@ -70,7 +72,8 @@ describe.skipIf(!api || !fixturePath)("real simulator optimization workflow", ()
       </MemoryRouter>);
       fireEvent.click(screen.getByRole("button", { name: "Load synthetic case" }));
       const [shifts, hours, breaks, demand] = screen.getAllByRole("spinbutton");
-      for (const [control, value] of [[shifts, "1"], [hours, "8"], [breaks, demandCase ? "30" : "0"], [demand, id === "O" || demandCase ? "400" : "480"]]) {
+      const initialDemand = fixedShortfall ? "600" : id === "O" || demandCase ? "400" : "480";
+      for (const [control, value] of [[shifts, "1"], [hours, "8"], [breaks, demandCase || fixedShortfall ? "30" : "0"], [demand, initialDemand]]) {
         fireEvent.change(control, { target: { value } });
       }
 
@@ -206,6 +209,13 @@ describe.skipIf(!api || !fixturePath)("real simulator optimization workflow", ()
       expect(replay.request.layout.connections).toEqual(runs[0].request.layout.connections);
       expect(replay.result.throughput).toBe(result.after_metrics.throughput);
       expect(replay.result.lines?.map(l => l.throughput)).toEqual(result.after_metrics.lines?.map(l => l.throughput));
+      if (fixedShortfall) {
+        expect(runs.every(({ request }) => request.config.target_throughput === 80)).toBe(true);
+        expect(replay.result.throughput).toBe(runs[0].result.throughput);
+        expect(result.demand_checks[0]).toMatchObject({ attainment: "shortfall", max_shortfall_units_per_hour: 20 });
+        expect(replay.result.total_operators).toBe(1);
+        expect(replay.request.layout.stations[0].num_machines).toBe(1);
+      }
       recordTrace();
       console.log(id, focus, runs[0].result.throughput, "→", replay.result.throughput,
         "P", runs[0].result.total_operators, "→", replay.result.total_operators,

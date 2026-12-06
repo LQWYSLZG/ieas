@@ -9,18 +9,18 @@ from pydantic import ValidationError
 from .models import Layout
 
 # The current layout schema version emitted by the serializer.
-CURRENT_SCHEMA_VERSION = 3
+CURRENT_SCHEMA_VERSION = 4
 
 # Schema versions this parser can read. Version 2 layouts lack the per-station
 # `operations` field; Pydantic defaults it to an empty list, which yields the
 # flat cycle_time / operators_required fallback.
-SUPPORTED_SCHEMA_VERSIONS = frozenset({2, 3})
+SUPPORTED_SCHEMA_VERSIONS = frozenset({2, 3, CURRENT_SCHEMA_VERSION})
 
 
 def serialize_layout(layout: Layout) -> str:
     """Serialize a Layout Pydantic model to a JSON string.
 
-    Emits schema_version 3 (the model default). The `operations` field on each
+    Preserves the layout schema version. The `operations` field on each
     station is included automatically by Pydantic's model_dump_json.
     """
     return layout.model_dump_json()
@@ -31,7 +31,7 @@ def parse_layout(json_str: str) -> Layout:
 
     Tolerates schema version 2 layouts (stations without an `operations` field,
     which defaults to an empty list and uses the flat cycle_time fallback) as
-    well as version 3. Rejects unknown/incompatible schema versions with a
+    well as versions 3 and 4. Rejects unknown/incompatible versions with a
     descriptive ValueError. Raises ValueError with a descriptive message on any
     invalid input.
     """
@@ -61,6 +61,7 @@ def parse_layout(json_str: str) -> Layout:
 
     # Parse with Pydantic
     try:
+        data.setdefault("source_feed_mode", "original")
         layout = Layout.model_validate(data)
     except ValidationError as e:
         first_error = e.errors()[0]

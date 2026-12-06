@@ -451,11 +451,9 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
             if env.now > warmup:
                 total_value_added_time[0] += ct
             return
-        elif operator_pool is None:
-            # The operation REQUIRES operators but none are supplied (pool
-            # capacity 0). It can never acquire labor, so it blocks forever and
-            # the unit never completes: this is how an under-supplied line
-            # constrains throughput to zero for manned operations.
+        elif operator_pool is None or need > operator_capacity:
+            # This operation can never assemble its crew. It waits without
+            # reserving workers that runnable operations on other lines need.
             yield env.event()  # never fires
             return  # unreachable, but keeps the generator well-formed
         else:
@@ -1324,7 +1322,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
         labor_utilization=round(labor_utilization, 1),
         line_balance=line_balance,
         config=config,
-        demand_targets=demand.lines if layout.source_feed_mode == "demand" else None,
+        demand_targets=demand.lines,
         station_line_raw=station_line_raw,
         completed_by_line=dict(completed_by_line),
         lead_times_by_line={k: list(v) for k, v in lead_times_by_line.items()},
