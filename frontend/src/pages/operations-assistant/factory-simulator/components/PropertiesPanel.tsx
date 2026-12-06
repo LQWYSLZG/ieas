@@ -417,13 +417,18 @@ export function PropertiesPanel({ selectedElementId }: PropertiesPanelProps) {
             />
             <div style={{ ...fieldWrap, padding: "8px", background: "rgba(45, 90, 142, 0.1)", borderRadius: "4px" }}>
               <span style={{ fontSize: "0.7rem", color: "#b0c8e0" }}>
-                Automatic feed is planned
-                using the line's share of demand and expected scrap. Use Advanced to set a raw supply rate.
+                {layout.source_feed_mode === "original"
+                  ? "An automatic source uses the full hourly target as its batch arrival rate."
+                  : "Automatic feed uses the line's share of demand and expected scrap."}
               </span>
             </div>
             <details style={{ marginTop: "6px" }}>
               <summary style={{ fontSize: "0.75rem", color: "var(--app-accent, #a8c7e7)", cursor: "pointer", marginBottom: "6px" }}>Advanced</summary>
-              <SimpleField label="Arrival Rate Override (units/hr)" fieldKey="arrival_rate" type="number" helpText="Raw units per hour before scrap. Leave blank to plan feed from finished-unit demand. Batch size sets how units arrive together." min={1} value={fv("arrival_rate")} onChange={handleChange} onSave={handleSave} />
+              <SimpleField label={layout.source_feed_mode === "original" ? "Arrival Rate Override (batches/hr)" : "Arrival Rate Override (units/hr)"} fieldKey="arrival_rate" type="number"
+                helpText={layout.source_feed_mode === "original"
+                  ? "Batches per hour. A batch delivers the number of units set in Batch Size. Leave blank to use the hourly target."
+                  : "Raw units per hour before scrap. Leave blank to plan feed from finished-unit demand."}
+                min={1} value={fv("arrival_rate")} onChange={handleChange} onSave={handleSave} />
               <SimpleField label="Batch Size" fieldKey="batch_size" type="number" helpText="Number of units that arrive together each time (1 = single piece flow)" min={1} value={fv("batch_size")} onChange={handleChange} onSave={handleSave} />
             </details>
           </>

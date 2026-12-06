@@ -915,12 +915,10 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
         # degenerate empty-assignment case where the source id is absent.
         src_lines = line_assignment.element_lines.get(source.id, [])
         line_id = src_lines[0] if src_lines else None
-        raw_rate = demand.raw_rates[source.id]
-        if raw_rate <= 0:
+        batch_rate = demand.batch_rates[source.id]
+        if batch_rate <= 0:
             return
-        # Arrival Rate is raw units/hr. Batch Size controls how those units
-        # cluster, so dividing by batch_size gives arrival events per hour.
-        inter_arrival = 3600.0 * source.batch_size / raw_rate
+        inter_arrival = 3600.0 / batch_rate
 
         while True:
             if source.variability > 0:
@@ -1326,7 +1324,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
         labor_utilization=round(labor_utilization, 1),
         line_balance=line_balance,
         config=config,
-        demand_targets=demand.lines,
+        demand_targets=demand.lines if layout.source_feed_mode == "demand" else None,
         station_line_raw=station_line_raw,
         completed_by_line=dict(completed_by_line),
         lead_times_by_line={k: list(v) for k, v in lead_times_by_line.items()},

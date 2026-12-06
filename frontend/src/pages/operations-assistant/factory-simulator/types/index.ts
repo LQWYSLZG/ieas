@@ -117,6 +117,8 @@ export interface FloorPlan {
   data_url?: string;
 }
 
+export type SourceFeedMode = "original" | "demand";
+
 export interface Layout {
   schema_version: number;
   sources: Source[];
@@ -125,6 +127,7 @@ export interface Layout {
   sinks: Sink[];
   operator_pools: OperatorPool[];
   applied_operator_count?: number | null;
+  source_feed_mode?: SourceFeedMode;
   connections: Connection[];
   lines?: LineInfo[];
   floor_plan?: FloorPlan;
@@ -342,6 +345,7 @@ export type LayoutAction =
   | { type: "UPDATE_CONNECTION"; id: string; updates: Partial<Connection> }
   | { type: "DELETE_CONNECTION"; id: string }
   | { type: "SET_FLOOR_PLAN"; floorPlan: FloorPlan }
+  | { type: "SET_SOURCE_FEED_MODE"; mode: SourceFeedMode }
   | { type: "REMOVE_FLOOR_PLAN" }
   | { type: "LOAD_LAYOUT" | "APPLY_OPTIMIZATION"; layout: Layout }
   | { type: "CLEAR" }

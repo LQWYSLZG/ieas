@@ -309,7 +309,7 @@ function layoutReducer(state: LayoutState, action: LayoutAction): LayoutState {
       // imported layout as-is lets that multi-line schema 4 data (lines and
       // line_ids) survive instead of being downgraded to 3.
       const imported = action.layout;
-      return { ...state, layout: { ...imported } };
+      return { ...state, layout: { ...imported, source_feed_mode: imported.source_feed_mode ?? "original" } };
     }
 
     case "ADD_CONNECTION":
@@ -334,6 +334,9 @@ function layoutReducer(state: LayoutState, action: LayoutAction): LayoutState {
 
     case "SET_FLOOR_PLAN":
       return { ...state, layout: { ...layout, floor_plan: action.floorPlan } };
+
+    case "SET_SOURCE_FEED_MODE":
+      return { ...state, layout: { ...layout, source_feed_mode: action.mode } };
 
     case "REMOVE_FLOOR_PLAN":
       return { ...state, layout: { ...layout, floor_plan: undefined } };

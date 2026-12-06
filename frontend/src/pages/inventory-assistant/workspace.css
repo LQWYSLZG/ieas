@@ -621,6 +621,7 @@
 }
 .assistant-page.sc-app-shell.operations-workspace { background: #111820; }
 .operations-workspace .sc-app-nav {
+  --workspace-group: #9aafc7;
   background: linear-gradient(170deg, #1f2d3a, #141c26 70%);
   border-color: #33485d;
 }

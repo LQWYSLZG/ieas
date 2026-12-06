@@ -1375,7 +1375,7 @@ def import_time_study(
     # Merge machine attributes onto built stations, then rebuild the Layout with the
     # merged stations while preserving sources/sinks/connections.
     stations, machine_notes = apply_machine_attributes(layout.stations, combined_machine)
-    layout = layout.model_copy(update={"stations": stations})
+    layout = layout.model_copy(update={"stations": stations, "source_feed_mode": "original"})
 
     # Machine applied-count summary (Requirement 18.3), then machine notes (18.4).
     report.extend(_machine_applied_report(combined_machine, stations))
