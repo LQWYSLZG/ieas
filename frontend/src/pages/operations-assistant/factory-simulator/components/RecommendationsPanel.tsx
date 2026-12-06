@@ -32,7 +32,6 @@ export function RecommendationsPanel({ recommendations, onApply: _onApply }: Rec
 
   return (
     <div className="recommendations-panel">
-      <p>Diagnostic hypotheses. Simulate a change to measure its effect.</p>
       <ul className="recommendations-list" style={{ listStyle: "none", padding: 0, margin: 0 }}>
         {recommendations.map((rec, index) => (
           <li

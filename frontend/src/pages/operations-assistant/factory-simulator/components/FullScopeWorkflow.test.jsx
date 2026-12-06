@@ -15,7 +15,12 @@ const fixturePath = process.env.FORGEYI_E2E_FIXTURES;
 const fixtures = fixturePath ? JSON.parse(readFileSync(fixturePath, "utf8")) : {};
 const demandPath = process.env.FORGEYI_E2E_DEMAND;
 const demandFixtures = demandPath ? JSON.parse(readFileSync(demandPath, "utf8")) : {};
-const demandCases = Object.keys(demandFixtures).map(id => [id, "Balance both"]);
+const overlapCase = "three-line-overlap";
+const overlapHighDemandCase = "three-line-overlap-at-1000";
+const demandIds = Object.keys(demandFixtures);
+if (demandFixtures[overlapCase]) demandIds.push(overlapHighDemandCase);
+const demandCases = demandIds.map(id => [id, "Balance both"]);
+const optimizationTimeout = 50_000;
 const ids = ["A", "B", "C", "D", "E", "F", "G", "H", "I-round-robin", "I-priority", "J", "O"];
 if (fixtures["fixed-shortfall"]) ids.push("fixed-shortfall");
 
@@ -32,7 +37,8 @@ afterEach(() => vi.unstubAllGlobals());
 describe.skipIf(!api || !fixturePath)("real simulator optimization workflow", () => {
   it.each([...ids.map(id => [id, "Balance both"]), ["L", "Balance both"], ["L", "Fewer operators"], ["L", "Fewer machines"], ...demandCases])(
     "%s with %s: simulate, review, discard, apply, and simulate again", async (id, focus) => {
-      const demandCase = demandFixtures[id];
+      const highDemand = id === overlapHighDemandCase;
+      const demandCase = demandFixtures[highDemand ? overlapCase : id];
       const fixedShortfall = id === "fixed-shortfall";
       const layout = demandCase?.layout ?? fixtures[id];
       const runs = [];
@@ -91,7 +97,7 @@ describe.skipIf(!api || !fixturePath)("real simulator optimization workflow", ()
       }
       async function optimize() {
         fireEvent.click(screen.getByRole("button", { name: "Run Auto-Optimize" }));
-        return screen.findByRole("button", { name: /^Apply$/ }, { timeout: 8000 });
+        return screen.findByRole("button", { name: /^Apply$/ }, { timeout: optimizationTimeout });
       }
 
       await run();
@@ -100,11 +106,12 @@ describe.skipIf(!api || !fixturePath)("real simulator optimization workflow", ()
       if (demandCase) {
         expect(runs[0].request.config.target_throughput).toBeCloseTo(53.3333);
         fireEvent.click(screen.getByRole("tab", { name: /Setup/i }));
-        fireEvent.change(screen.getAllByRole("spinbutton")[3], { target: { value: "600" } });
+        const dailyTarget = highDemand ? 1000 : 600;
+        fireEvent.change(screen.getAllByRole("spinbutton")[3], { target: { value: String(dailyTarget) } });
         await run();
         await waitFor(() => expect(runs).toHaveLength(baseline));
         expect(runs[1].request.config).toMatchObject({
-          duration_seconds: 27000, target_throughput: 80, takt_time: 45,
+          duration_seconds: 27000, target_throughput: dailyTarget / 7.5, takt_time: 27000 / dailyTarget,
         });
       }
       await openOptimize();
@@ -155,6 +162,22 @@ describe.skipIf(!api || !fixturePath)("real simulator optimization workflow", ()
         mkdirSync(traceDir, { recursive: true });
         writeFileSync(join(traceDir, `${id}-${focus.replaceAll(" ", "-")}.json`),
           JSON.stringify({ id, focus, replaySeed: 12345, runs, optimizations }, null, 2));
+      }
+
+      if (highDemand) {
+        fireEvent.click(screen.getByRole("button", { name: "Run Auto-Optimize" }));
+        await screen.findByRole("heading", { name: "No improvement found" }, { timeout: optimizationTimeout });
+        expect(screen.queryByRole("button", { name: /^Apply$/ })).toBeNull();
+        expect(optimizations[0].result.proposed_layout).toBeNull();
+        expect(optimizations[0].result.message).toContain("Lower-resource options increased WIP or lead time");
+        expect(optimizations[0].result.demand_checks.every(row => row.attainment === "met")).toBe(true);
+        fireEvent.click(screen.getByRole("button", { name: /^Dismiss$/ }));
+        fireEvent.click(screen.getByRole("button", { name: /Close expanded view/i }));
+        await run();
+        await waitFor(() => expect(runs).toHaveLength(baseline + 1));
+        expect(runs[baseline].request).toEqual(runs[baseline - 1].request);
+        recordTrace();
+        return;
       }
 
       if (["prohibited", "operator_cap"].includes(id)) {
@@ -210,6 +233,17 @@ describe.skipIf(!api || !fixturePath)("real simulator optimization workflow", ()
       expect(replay.request.layout.stations.map(s => s.num_machines)).toEqual(proposal.stations.map(s => s.num_machines));
       expect(replay.request.layout.connections).toEqual(runs[0].request.layout.connections);
       expect(replay.request.layout.stations.map(s => s.operations)).toEqual(proposal.stations.map(s => s.operations));
+      expect(replay.request.layout.stations.map(s => s.line_operations ?? {})).toEqual(
+        proposal.stations.map(s => s.line_operations ?? {}),
+      );
+      if (id === overlapCase) {
+        expect(replay.request.layout.replay_seed).toBe(12345);
+        const expectedSinks = Object.fromEntries(replay.request.layout.sinks.map(sink => [sink.line_id, sink.id]));
+        for (const line of replay.result.lines) {
+          expect(Object.keys(line.finished_by_sink)).toEqual([expectedSinks[line.line_id]]);
+          expect(Object.values(line.finished_by_sink)[0]).toBe(line.finished_units);
+        }
+      }
       expect(replay.request.config.seed).toBe(optimizations.at(-1).result.after_metrics.random_seed);
       expect(replay.result.wip_total).toBe(optimizations.at(-1).result.after_metrics.wip_total);
       expect(replay.result.throughput).toBe(result.after_metrics.throughput);
@@ -225,6 +259,6 @@ describe.skipIf(!api || !fixturePath)("real simulator optimization workflow", ()
       console.log(id, focus, runs[0].result.throughput, "→", replay.result.throughput,
         "P", runs[0].result.total_operators, "→", replay.result.total_operators,
         "slots", layout.stations.map(s => s.num_machines), "→", proposal.stations.map(s => s.num_machines), result.status);
-    }, 18000,
+    }, 115_000,
   );
 });

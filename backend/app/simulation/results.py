@@ -27,7 +27,8 @@ from typing import Optional
 
 from .models import (
     Layout, SimulationConfig,
-    StationMetrics, BufferMetrics, LineBalanceMetrics, LineTimeShare,
+    StationMetrics,
+    OperationMetrics, BufferMetrics, LineBalanceMetrics, LineTimeShare,
     PerLineResult,
 )
 from .lines import (
@@ -154,45 +155,6 @@ def _largest_remainder_round(values: list[float], target_total: float) -> list[f
             k += 1
 
     return [t / 10.0 for t in result_tenths]
-
-
-def _line_operators_needed(
-    line,
-    line_stations: list[StationMetrics],
-    served_lines_by_station: dict,
-    station_line_raw: Optional[dict],
-    effective_duration: float,
-) -> float:
-    """Compute this line's Operators_Needed at 0.1 resolution.
-
-    For each station on the line, its ``work_content`` (operator-seconds) over
-    the effective run window gives an operators-equivalent
-    (``work_content / effective_duration``): the average number of operators
-    concurrently needed at that station. A shared station's contribution is
-    scaled by this line's processed share so labor is not double-counted across
-    served lines (an even split when the station processed nothing); a dedicated
-    station uses a full share of 1.0. Automated stations contribute 0 because
-    ``work_content`` only accrues for manned operations. The line total is summed
-    and rounded to 0.1. Returns 0.0 when the effective window is non-positive.
-    """
-    if effective_duration <= 0:
-        return 0.0
-    total = 0.0
-    for sm in line_stations:
-        raw = (station_line_raw or {}).get(sm.station_id) or {}
-        work_content = raw.get("work_content", 0.0)
-        ops_equiv = work_content / effective_duration
-        if sm.is_shared:
-            served = served_lines_by_station.get(sm.station_id, [line])
-            processed = raw.get("processed", {})
-            total_proc = sum(processed.get(l.line_id, 0) for l in served)
-            if total_proc > 0:
-                frac = processed.get(line.line_id, 0) / total_proc
-            else:
-                frac = (1.0 / len(served)) if served else 0.0
-            ops_equiv *= frac
-        total += ops_equiv
-    return round(total, 1)
 
 
 def _split_supplied_by_processed(
@@ -348,6 +310,8 @@ def assemble_per_line_results(
     hours: float = 0.0,
     effective_duration: float = 0.0,
     supplied_operators: int = 0,
+    transit_wip: dict | None = None,
+    finished_by_sink_by_line: dict | None = None,
 ) -> list[PerLineResult]:
     """Assemble one ``PerLineResult`` per resolved line (Increment A).
 
@@ -444,6 +408,8 @@ def assemble_per_line_results(
         supplied_operators, assignment, station_line_raw)
 
     results: list[PerLineResult] = []
+    station_layout = {station.id: station for station in layout.stations}
+    transit_wip = transit_wip or {}
 
     for line in assignment.lines:
         # ─── Stations for this line ──────────────────────────────────
@@ -469,13 +435,28 @@ def assemble_per_line_results(
                 processed = station_raw["processed"].get(line.line_id, 0)
                 scrapped = station_raw.get("scrap_by_line", {}).get(line.line_id, 0)
                 scrap_pct = round(100 * scrapped / processed, 1) if processed else 0.0
-            sm_copy = base.model_copy(update={
+            changes = {
                 "is_shared": is_shared,
                 "line_ids": list(assignment.element_lines.get(sid, [])),
                 "line_shares": shares,
                 "scrap_pct": scrap_pct,
-                "setup_impact": base.setup_impact,
-            })
+            }
+            spec = station_layout[sid]
+            if spec.line_operations:
+                changes["effective_cycle_time"] = spec.cycle_time_for(line.line_id)
+            if station_raw and "occupancy_by_line" in station_raw and effective_duration:
+                changed_metrics = station_raw.get("operation_times_by_line", {}).get(line.line_id, {})
+                operations = [OperationMetrics(name=name, avg_cycle_time=round(seconds / n, 1),
+                                               operators_required=crew)
+                              for name, (seconds, n, crew) in changed_metrics.items()]
+                if operations:
+                    max(operations, key=lambda op: op.avg_cycle_time).is_slowest = True
+                changes.update(
+                    avg_queue_length=round(station_raw["queue_by_line"].get(line.line_id, 0) / effective_duration, 2),
+                    avg_occupancy=round(station_raw["occupancy_by_line"].get(line.line_id, 0) / effective_duration, 2),
+                    operations=operations,
+                )
+            sm_copy = base.model_copy(update=changes)
             line_stations.append(sm_copy)
             if is_shared:
                 shared_station_ids.append(sid)
@@ -545,56 +526,22 @@ def assemble_per_line_results(
             # task's exact-split scope).
             line_va_ratio = value_added_ratio
 
-            # WIP is additive and scoped to this line's own elements: the sum of
-            # this line's stations' average queue lengths plus this line's
-            # buffers' average levels. A DEDICATED station contributes its full
-            # avg_queue_length; a SHARED station's queue is split by this line's
-            # processed share (processed_by_line for this station and line over
-            # the station's total processed) so it is not double-counted in each
-            # served line. When the station processed nothing, the queue is split
-            # evenly across the lines it serves. Falls back to the full queue in
-            # each line when raw attribution is absent.
-            line_wip_stations = 0.0
-            for sm in line_stations:
-                sid = sm.station_id
-                if not sm.is_shared:
-                    line_wip_stations += sm.avg_occupancy
-                    continue
-                raw = station_line_raw.get(sid) if station_line_raw else None
-                served = served_lines_by_station.get(sid, [line])
-                if raw is not None:
-                    processed = raw.get("processed", {})
-                    total_proc = sum(processed.get(l.line_id, 0) for l in served)
-                    if total_proc > 0:
-                        frac = processed.get(line.line_id, 0) / total_proc
-                    else:
-                        frac = (1.0 / len(served)) if served else 0.0
-                    line_wip_stations += sm.avg_occupancy * frac
-                else:
-                    line_wip_stations += sm.avg_occupancy
-            line_wip = round(
-                line_wip_stations + sum(bm.avg_level for bm in line_buffers),
-                1,
-            )
-            # Operators: sum this line's stations' operator requirements from the
-            # layout. Provisional (a shared station's operators are counted in
-            # each served line until Increment B splits by processed_by_line).
-            station_layout = {s.id: s for s in layout.stations}
-            line_operators = sum(
-                station_layout[sid].total_operators_required
-                for sid in line.station_ids
-                if sid in station_layout
-            )
-            # Labor utilization: reuse the aggregate as a provisional stand-in
-            # (scoping labor to a line needs per-line work content from tags).
-            line_labor = labor_utilization
+            # WIP includes measured line-specific station occupancy, buffers and transport.
+            line_wip = round(sum(sm.avg_occupancy for sm in line_stations)
+                             + sum(bm.avg_level for bm in line_buffers)
+                             + transit_wip.get(line.line_id, 0), 1)
+            # The workforce is one facility pool; line labor is measured as
+            # the line's share of that pool's available operator-seconds.
+            line_operators = supplied_operators
+            crew_seconds = sum((station_line_raw or {}).get(sid, {}).get(
+                "crew_seconds_by_line", {}).get(line.line_id, 0) for sid in line.station_ids)
+            supply = supplied_operators * effective_duration
+            line_labor = round(100 * crew_seconds / supply, 1) if supply else 0.0
             per_line_balance = _line_balance_for(line_stations, effective_takt)
             # Per-line labor picture: operators-equivalent from Work_Content
             # scaled by this line's processed share, and this line's slice of the
             # supplied pool split once above by processed share.
-            line_operators_needed = _line_operators_needed(
-                line, line_stations, served_lines_by_station,
-                station_line_raw, effective_duration)
+            line_operators_needed = round(crew_seconds / effective_duration, 1) if effective_duration else 0.0
             line_operators_supplied = supplied_by_line.get(line.line_id, 0.0)
 
         # Guard the gap against a missing / non-positive target (helper returns
@@ -622,6 +569,12 @@ def assemble_per_line_results(
             takt_time=effective_takt,
             throughput_gap_pct=throughput_gap_pct,
             shared_station_ids=shared_station_ids,
+            finished_units=(completed_by_line or {}).get(line.line_id, 0),
+            scrapped_units=sum(raw.get("scrap_by_line", {}).get(line.line_id, 0)
+                               for raw in (station_line_raw or {}).values()),
+            in_transit_wip=round(transit_wip.get(line.line_id, 0), 3),
+            finished_by_sink=(finished_by_sink_by_line or {}).get(line.line_id, {}),
+
         ))
 
     return results

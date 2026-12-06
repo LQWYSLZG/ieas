@@ -18,8 +18,9 @@ const COLUMN_GUIDE: { column: string; required: boolean; notes: string }[] = [
   { column: "Order", required: false, notes: "Operation/sequence number (also Op No / Seq / Step No). When present, the line is auto-connected Source → … → Sink in this order." },
   { column: "Min CT (s)", required: false, notes: "Fastest observed time. With Max CT, enables cycle-time variability." },
   { column: "Max CT (s)", required: false, notes: "Slowest observed time. With Min CT, enables cycle-time variability." },
-  { column: "Operator", required: false, notes: "Operator ID or name. Sets operators required per operation." },
-  { column: "Product", required: false, notes: "Product or part number (optional grouping)." },
+  { column: "Operator", required: false, notes: "Observed worker ID or name. Used as time-study metadata." },
+  { column: "Crew Size", required: false, notes: "Workers required at the same time for this task. Blank assumes one; enter 0 for automated tasks." },
+  { column: "Product", required: false, notes: "Product or part number. Use one product per production line." },
   { column: "Line", required: false, notes: "Production line name or ID (optional grouping)." },
 ];
 
@@ -450,7 +451,7 @@ export function TimeStudyImporter({ blocked, onBusyChange, onImported }: Importe
                   entry.kind === "Sequence" &&
                   entry.message.toLowerCase().includes("auto-connected")
               )
-                ? "Your line is connected end-to-end. Review it and run the simulation."
+                ? "Review the connected routes, then confirm the available workforce in Setup."
                 : "Add a Source and Sink, then connect them to complete your layout."}
             </p>
           </div>

@@ -301,7 +301,7 @@ describe("Feature: results-visualization-expand, Property 3: Labor series reflec
 
         // Exactly two values, in order, on the same operator-count scale.
         const categories = points.map((p) => p.category);
-        expect(categories).toEqual(["operators needed", "operators supplied"]);
+        expect(categories).toEqual(["Average workers active", "Estimated share of the pool"]);
 
         const units = points.map((p) => p.unit);
         expect(units).toEqual(["operators", "operators"]);

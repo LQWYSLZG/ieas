@@ -20,7 +20,7 @@ const ELEMENT_TEMPLATES: ElementTemplate[] = [
   { type: "source", label: "Material Input", icon: "▶", color: "#28a745", help: "Where raw material enters the line. Set the arrival rate to control how fast units flow in." },
   { type: "station", label: "Workstation", icon: "⚙", color: "#4dabf7", help: "A processing step where work happens. Configure cycle time, number of machines, operators, and reliability." },
   { type: "buffer", label: "Buffer Zone", icon: "◆", color: "#ffc107", help: "A waiting area between workstations where WIP accumulates. Set capacity to limit queue size." },
-  { type: "sink", label: "Finished Goods", icon: "⬛", color: "#dc3545", help: "The exit point where completed products leave the line. Measures total throughput." },
+  { type: "sink", label: "Finished Goods", icon: "■", color: "#dc3545", help: "The exit point where completed products leave the line. Measures total throughput." },
 ];
 
 export function StationPalette() {

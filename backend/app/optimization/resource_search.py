@@ -1,6 +1,8 @@
 """Simulation-verified resource recommendations for the existing factory network."""
 from collections import defaultdict
+from dataclasses import replace
 from itertools import combinations_with_replacement
+from statistics import fmean
 from time import monotonic
 
 from pulp import PulpSolverError
@@ -99,6 +101,24 @@ def keeps_service(before, after, targets, resolution):
         floor = min(rate, needed) if target > 0 else rate * KEEP
         if new.get(key, 0) + 1e-8 < floor:
             return False
+    return True
+
+
+def preserves_flow(before, after):
+    """Protect factory and line flow when a proposal offers resource savings alone."""
+    def by_scope(result):
+        return {None: result, **{line.line_id: line for line in result.lines}}
+
+    prior = [by_scope(run) for run in before]
+    proposed = [by_scope(run) for run in after]
+    for scope in prior[0]:
+        # Allow one WIP display increment and one second of lead time across
+        # paired runs. This keeps reporting noise from blocking safe savings.
+        for metric, tolerance in (("wip_total", 0.1), ("avg_lead_time", 1.0)):
+            increase = fmean(getattr(new[scope], metric) - getattr(old[scope], metric)
+                             for old, new in zip(prior, proposed))
+            if increase > tolerance + 1e-8:
+                return False
     return True
 
 
@@ -202,7 +222,7 @@ def optimize_resources(layout, constraints, config, result_type):
     current = tuple(s.num_machines for s in layout.stations)
     start_workers = _resolve_operator_capacity(layout, config)
     requirements = [o.operators_required for s in layout.stations
-                    for o in (s.operations or [s])]
+                    for o in (s.all_operations() or [s])]
     worker_min = max(requirements, default=0)
     operator_cap = constraints.operator_cap or None
     machine_cap = constraints.machine_cap or None
@@ -217,6 +237,7 @@ def optimize_resources(layout, constraints, config, result_type):
         physical_total = sum(n for n, equipped in zip(current, physical) if equipped)
         machine_cap = min(machine_cap, physical_total) if machine_cap is not None else physical_total
     station_cap = constraints.per_station_machine_limit
+    manual_limit = constraints.manual_slot_limit
     def simulate(candidate, seed):
         return run_simulation(candidate, config.model_copy(update={"seed": seed, "operator_count": None}),
                               deadline=deadline, demand=demand)
@@ -280,9 +301,11 @@ def optimize_resources(layout, constraints, config, result_type):
         if not constraints.allow_add_machines:
             if any(sum(counts[i] - current[i] for i in group) > 0 for group in physical_groups.values()):
                 return False
-            if any(n > old for i, (n, old) in enumerate(zip(counts, current)) if i not in group_capacity):
+            if any(n > old for i, (n, old) in enumerate(zip(counts, current))
+                   if physical[i] and i not in group_capacity):
                 return False
-        if any(n != old for n, old, equipped in zip(counts, current, physical) if not equipped):
+        if any((n != old if manual_limit is None else n > manual_limit)
+               for n, old, equipped in zip(counts, current, physical) if not equipped):
             return False
         return ((operator_cap is None or workers <= operator_cap) and workers >= worker_min and
                 (machine_cap is None or sum(n for n, equipped in zip(counts, physical) if equipped) <= machine_cap) and
@@ -291,16 +314,24 @@ def optimize_resources(layout, constraints, config, result_type):
                 )) for n, old, equipped in zip(counts, current, physical)))
 
     def cost(counts, workers):
-        return round(constraints.operator_weight * workers + constraints.machine_weight *
-                     sum(n for n, equipped in zip(counts, physical) if equipped), 10)
+        machines = sum(n for n, equipped in zip(counts, physical) if equipped)
+        manual = sum(n for n, equipped in zip(counts, physical) if not equipped)
+        return round(constraints.operator_weight * workers + constraints.machine_weight * machines
+                     + (constraints.manual_slot_weight * manual if manual_limit is not None else 0), 10)
 
     baseline_cost = cost(current, start_workers)
-    baseline_valid = allowed(current, start_workers)
+    def within_flow_limits(result):
+        return ((constraints.max_average_wip is None or result.wip_total <= constraints.max_average_wip)
+                and (constraints.max_average_lead_time is None
+                     or result.avg_lead_time <= constraints.max_average_lead_time))
+
+    baseline_valid = allowed(current, start_workers) and all(within_flow_limits(result) for result in before)
     slot_limits = tuple(
         min(n + MAX_SLOT_INCREASE if constraints.allow_add_machines else min(n + MAX_SLOT_INCREASE, group_capacity.get(i, n)),
             station_cap if station_cap is not None else n + MAX_SLOT_INCREASE,
             machine_cap if machine_cap is not None else n + MAX_SLOT_INCREASE)
-        if equipped else n for i, (n, equipped) in enumerate(zip(current, physical))
+        if equipped else (n if manual_limit is None else min(n + MAX_SLOT_INCREASE, manual_limit))
+        for i, (n, equipped) in enumerate(zip(current, physical))
     )
     worker_limit = min(operator_cap, max(worker_min, start_workers) + MAX_WORKER_INCREASE) if operator_cap is not None else max(worker_min, start_workers) + MAX_WORKER_INCREASE
     winner = None
@@ -309,9 +340,10 @@ def optimize_resources(layout, constraints, config, result_type):
     serial_status = None
     serial_unavailable = False
     candidates = 0
+    blocked_flow_savings = False
 
     def consider(template, counts, workers, proof=None):
-        nonlocal winner, candidates
+        nonlocal winner, candidates, blocked_flow_savings
         if (workers > worker_limit or any(n > limit for n, limit in zip(counts, slot_limits)) or
                 not allowed(counts, workers)):
             return False
@@ -331,7 +363,7 @@ def optimize_resources(layout, constraints, config, result_type):
         within_headroom = True
         for prior, seed in zip(before, seeds):
             candidate = simulate(proposal, seed)
-            if not keeps_service(prior, candidate, observed, resolution):
+            if not within_flow_limits(candidate) or not keeps_service(prior, candidate, observed, resolution):
                 return False
             within_headroom &= healthy(prior, candidate)
             samples.append(candidate)
@@ -345,7 +377,29 @@ def optimize_resources(layout, constraints, config, result_type):
         if not within_headroom and not (baseline_gap > 0 and 0 < gap_score < baseline_gap - 1e-8):
             return False
         score = cost(counts, workers)
+        savings_only = score < baseline_cost and gap_score >= baseline_gap - 1e-8
+        if baseline_valid and savings_only and not preserves_flow(before, samples):
+            blocked_flow_savings = True
+            return False
         changes = resource_changes(layout, proposal, start_workers, workers)
+        if not constraints.allow_add_machines:
+            previous = {station.id: station for station in layout.stations}
+            next_stations = {station.id: station for station in proposal.stations}
+            for group in physical_groups.values():
+                stations = [layout.stations[i] for i in group]
+                donors = [station for station in stations for _ in range(max(
+                    0, station.num_machines - next_stations[station.id].num_machines))]
+                for index, change in enumerate(changes):
+                    if change.kind != "machine_delta" or not change.delta or change.delta <= 0:
+                        continue
+                    if change.station_id not in {station.id for station in stations}:
+                        continue
+                    assigned, donors = donors[:change.delta], donors[change.delta:]
+                    source_names = ", ".join(f"{station.name} [{station.id}]" for station in assigned)
+                    receiver = previous[change.station_id]
+                    changes[index] = replace(change, description=(
+                        f"{change.description}. Transfer from {source_names} to {receiver.name} "
+                        f"[{receiver.id}], under the declared interchangeability assumption."))
         if not changes:
             return False
         if baseline_valid:
@@ -418,8 +472,10 @@ def optimize_resources(layout, constraints, config, result_type):
                     consider(template, current, p)
 
         if fixed_feasible:
-            start = tuple(min(n, station_cap) if equipped and station_cap is not None else n
-                          for n, equipped in zip(current, physical))
+            start = tuple(
+                min(n, limit) if limit is not None else n
+                for n, limit in zip(current, (station_cap if equipped else manual_limit for equipped in physical))
+            )
             if machine_cap is not None:
                 surplus = sum(n for n, equipped in zip(start, physical) if equipped) - machine_cap
                 reduced = list(start)
@@ -443,7 +499,7 @@ def optimize_resources(layout, constraints, config, result_type):
             consider(fixed, start, p_start)
             for p in workers:
                 consider(fixed, start, p)
-            minimum = tuple(1 if equipped else n for n, equipped in zip(start, physical))
+            minimum = tuple(1 if equipped or manual_limit is not None else n for n, equipped in zip(start, physical))
             for p in workers[:3]:
                 consider(fixed, minimum, p)
             if baseline_gap > 0:
@@ -498,10 +554,11 @@ def optimize_resources(layout, constraints, config, result_type):
     bounds = (f"Started {candidates} of up to {CANDIDATE_LIMIT} allocations within a {INTERACTIVE_SECONDS}s budget, "
               f"with up to {MAX_SLOT_INCREASE} extra machines per equipped station and "
               f"{MAX_WORKER_INCREASE} extra operators above the starting pool or minimum crew, subject to your limits. "
-              "Manual work slots stay fixed. "
+              + ("Manual work slots stay fixed. " if manual_limit is None
+                 else f"Authorized manual slot cap per station: {manual_limit}. ")
               + ("Moves are limited to confirmed compatible destinations on a single serial route. "
                  if serial else "This topology supports resource and same-station order changes; cross-station moves are held fixed. ")
-              + ("Shared stations use one recipe for all served lines. " if any(assignment.shared.values()) else ""))
+              + ("Shared equipment and labor serve each line’s own recipe where provided. " if any(assignment.shared.values()) else ""))
     if winner is None:
         if serial_status == "no_feasible_timeout" or search_limit:
             reason = search_limit or ("The serial solver was unavailable." if serial_unavailable
@@ -513,11 +570,13 @@ def optimize_resources(layout, constraints, config, result_type):
             return result_type(status="infeasible", before_metrics=before[0], binding_category="locks",
                                message="No verified reassignment satisfies the station locks and precedence.",
                                demand_checks=checks(), paired_runs=len(before))
-        message = ("No tested allocation improved service or reduced the selected resource cost while preserving throughput and the entered limits."
+        message = ("No tested allocation improved service or saved resources while preserving throughput, flow and the entered limits."
                    if baseline_valid else
                    "The baseline exceeds an entered limit. No allocation tested met both that limit and the service checks.")
         if baseline_gap > 0:
             message = "The current factory falls short of demand. " + message
+        if blocked_flow_savings:
+            message += " Lower-resource options increased WIP or lead time at the factory or on a line."
         return result_type(status="no_improvement", before_metrics=before[0], message=message + " " + bounds,
                            demand_checks=checks(), paired_runs=len(before))
 
@@ -536,6 +595,8 @@ def optimize_resources(layout, constraints, config, result_type):
                   if residual_shortfall and savings_with_shortfall else "")
                + ("The best-effort plan increases utilization above the preferred ceiling at one or more stations. "
                   if not within_headroom else "")
+               + ("The paired runs showed higher WIP or longer lead time at the factory or on a line. "
+                  if not preserves_flow(before, samples) else "")
                + ("Resource search returned the best candidate tested. "
                   if not proof else "The solver gap applies only to the deterministic serial task and machine model."))
     return result_type(status=status, proposed_layout=proposal, before_metrics=before[0], after_metrics=samples[0],

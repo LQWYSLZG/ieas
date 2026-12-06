@@ -201,7 +201,7 @@ function renderBars(series: ChartSeries) {
 // ---------------------------------------------------------------------------
 
 export function LaborChart({ scope }: LaborChartProps) {
-  const title = "Labor needed vs supplied";
+  const title = "Shared Workforce";
 
   // Wrap the mapper call so an unexpected throw becomes a graceful
   // "chart cannot be displayed" state rather than aborting the overlay
@@ -240,7 +240,7 @@ export function LaborChart({ scope }: LaborChartProps) {
       ))}
       <ChartTextAlternative
         series={series}
-        caption="Operators needed versus supplied, as text"
+        caption="Shared workforce metrics"
       />
     </div>
   );

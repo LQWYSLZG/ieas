@@ -26,7 +26,7 @@ def import_two_lines(client):
         ("files", ("time-study.xlsx", content.getvalue())),
     ])
     assert response.status_code == 200, response.text
-    return response.json()["layout"]
+    return {**response.json()["layout"], "applied_operator_count": 4}
 
 
 def simulate(client, layout):
@@ -38,11 +38,12 @@ def simulate(client, layout):
 def test_import_and_optimizer_keep_original_per_source_timing():
     with TestClient(app) as client:
         layout = import_two_lines(client)
-        assert layout["source_feed_mode"] == "original"
-        original = simulate(client, layout)
-        planned = simulate(client, {**layout, "source_feed_mode": "demand"})
+        assert layout["source_feed_mode"] == "demand"
+        original_layout = {**layout, "source_feed_mode": "original"}
+        original = simulate(client, original_layout)
+        planned = simulate(client, layout)
         review = client.post(f"{SIMULATOR}/optimize", json={
-            "layout": layout, "config": CONFIG, "constraints": {},
+            "layout": original_layout, "config": CONFIG, "constraints": {},
         })
         assert review.status_code == 200, review.text
         result = review.json()
@@ -62,8 +63,8 @@ def test_existing_batch_override_retains_its_original_interval():
         layout = import_two_lines(client)
         feed = layout["sources"][0]
         feed.update(arrival_rate=42, batch_size=3)
-        original = simulate(client, layout)
-        planned = simulate(client, {**layout, "source_feed_mode": "demand"})
+        original = simulate(client, {**layout, "source_feed_mode": "original"})
+        planned = simulate(client, layout)
 
     assert original["source_raw_rates"][feed["id"]] == 126
     assert original["lines"][0]["throughput"] == pytest.approx(126, abs=3)

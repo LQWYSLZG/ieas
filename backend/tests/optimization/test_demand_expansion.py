@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.optimization.resource_search import keeps_service
+from app.optimization.resource_search import keeps_service, preserves_flow
 from app.simulation.engine import run_simulation
 from app.simulation.models import Layout, SimulationConfig
 from tests.optimization.test_full_scope_workflow import build, fixed_demand_savings_case, operation, post, sink, source, station
@@ -220,6 +220,38 @@ def test_savings_cannot_worsen_an_existing_line_shortfall():
     targets = {None: 100, "a": 50, "b": 50}
     assert keeps_service(before, before, targets, resolution=.15)
     assert not keeps_service(before, shifted, targets, resolution=.15)
+
+
+def test_savings_cannot_hide_a_slower_line_in_factory_averages():
+    before = SimpleNamespace(wip_total=3, avg_lead_time=60, lines=[
+        SimpleNamespace(line_id="a", wip_total=1, avg_lead_time=50),
+        SimpleNamespace(line_id="b", wip_total=2, avg_lead_time=70),
+    ])
+    after = SimpleNamespace(wip_total=2.9, avg_lead_time=59, lines=[
+        SimpleNamespace(line_id="a", wip_total=0.6, avg_lead_time=46),
+        SimpleNamespace(line_id="b", wip_total=2.3, avg_lead_time=72),
+    ])
+    assert not preserves_flow([before], [after])
+
+
+def test_savings_reject_same_throughput_with_longer_lead_time():
+    layout = build([station("prep", 2, cycle_time=37, ops=[], operators_required=0, variability=.5)],
+                   [("feed", "prep"), ("prep", "done")],
+                   sources=[source(rate=82, variability=.8)])
+    layout["operator_pools"] = []
+    one_machine = deepcopy(layout)
+    one_machine["stations"][0]["num_machines"] = 1
+    with TestClient(app) as client:
+        for seed in TEST_SEEDS:
+            config = {**settings(600), "seed": seed}
+            current = post(client, "run", layout, config)
+            cheaper = post(client, "run", one_machine, config)
+            assert cheaper["throughput"] == current["throughput"] >= 80
+            assert cheaper["avg_lead_time"] > current["avg_lead_time"] + 1
+        proposal = post(client, "optimize", layout, settings(600), constraints={"utilization_ceiling":.95})
+    assert proposal["status"] == "no_improvement"
+    assert proposal["proposed_layout"] is None
+    assert "Lower-resource options increased WIP or lead time" in proposal["message"]
 
 
 if __name__ == "__main__":

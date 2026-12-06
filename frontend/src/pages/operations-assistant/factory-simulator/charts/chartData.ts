@@ -456,8 +456,8 @@ export function laborSeries(scope: LineScopeView): ChartData {
   let needed: number | null = null;
   let supplied: number | null = null;
 
-  // Source 1: per-line counts carried directly on the scope (PerLineResult).
-  if (isFinite(scope.operators_needed) && isFinite(scope.operators_supplied)) {
+  const hasObservedCounts = isFinite(scope.operators_needed) && isFinite(scope.operators_supplied);
+  if (hasObservedCounts) {
     needed = scope.operators_needed as number;
     supplied = scope.operators_supplied as number;
   } else if (scope.operators && scope.operators.length > 0) {
@@ -492,8 +492,8 @@ export function laborSeries(scope: LineScopeView): ChartData {
     {
       seriesName: scope.lineName,
       points: [
-        { category: "operators needed", value: nonNegative(needed), unit: "operators" },
-        { category: "operators supplied", value: nonNegative(supplied), unit: "operators" },
+        { category: hasObservedCounts ? "Average workers active" : "Largest simultaneous crew", value: nonNegative(needed), unit: "operators" },
+        { category: hasObservedCounts ? (scope.isSingleLine ? "Facility workforce" : "Estimated share of the pool") : "Facility workforce", value: nonNegative(supplied), unit: "operators" },
       ],
     },
   ];

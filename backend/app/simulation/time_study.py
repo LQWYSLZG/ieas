@@ -21,6 +21,7 @@ from typing import Union
 import pandas as pd
 
 from .models import (
+    TimeStudyStaffing,
     Connection,
     ImportReportEntry,
     Layout,
@@ -67,6 +68,7 @@ TS_COL_MAP: dict[str, str] = {
     # Operator
     "operator": "Operator", "operator id": "Operator", "operator name": "Operator",
     "worker": "Operator", "associate": "Operator",
+    "crew size": "Crew Size", "operators required": "Crew Size", "simultaneous operators": "Crew Size",
     # Product
     "product": "Product",
     "part": "Product", "part number": "Product", "sku": "Product",
@@ -130,7 +132,7 @@ MACHINE_COL_MAP: dict[str, str] = {
 # Standard column names that signal a time-study routing sheet.
 TIME_STUDY_SIGNAL_SET: set[str] = {
     "Workstation", "Operation", "Cycle Time (s)",
-    "Min CT (s)", "Max CT (s)", "Operator", "Product", "Line", "Order",
+    "Min CT (s)", "Max CT (s)", "Operator", "Crew Size", "Product", "Line", "Order",
 }
 
 # Standard machine-attribute column names (plus Workstation as the join key).
@@ -820,86 +822,59 @@ def build_layout(
 ) -> Layout:
     """Build the Layout from cleaned rows, Stations emitted in ``ordered_names`` order.
 
-    App2 aggregation rule (unchanged): average Cycle Time per (Workstation, Operation),
-    then a Workstation's Effective_Cycle_Time is the sum of those per-operation averages.
-
-    Station construction (operations, cycle times, Min/Max CT, operators, id scheme) is
-    IDENTICAL to the previous ``_build_layout``; the only difference is that Stations are
-    emitted in ``ordered_names`` order rather than raw first-appearance order.
-
-    Line assignment (Requirements 9.1, 9.2, 9.4): when ``line_by_workstation`` carries
-    usable line info, each Station's ``line_ids`` is set to the sorted distinct Line
-    names for that workstation (a workstation under 2+ lines becomes a Shared_Workstation
-    via the resolver) and ``layout.lines`` gets one ``LineInfo`` per distinct line name.
-    When ``connect`` is also True, ONE Source -> ... -> Sink chain is built per line, each
-    running through that line's stations in the existing workstation order restricted to
-    the line, sharing any workstation that belongs to 2+ lines (a single Station object
-    referenced by both chains). Each line sits on its own row so chains do not overlap.
-
-    When there is NO usable line info this collapses to the prior behavior exactly:
-      * ``connect`` False -> only Stations, grid-wrap positioning, no line_ids, no lines.
-      * ``connect`` True  -> one Source, one Sink, Source -> WS1 -> ... -> WSn -> Sink in
-        a single left-to-right row with strictly increasing x, no line_ids, no lines.
+    Average repeated observations only within the same operation and line.
+    A shared station retains one recipe per line; each recipe and route follows
+    its own operation order. With no sequence, create the stations unconnected.
     """
     has_line_info = bool(line_by_workstation) and bool(line_order)
-    has_min = "Min CT (s)" in df.columns
-    has_max = "Max CT (s)" in df.columns
-    has_operator = "Operator" in df.columns
+    products = {}
+    route_names = {}
+    if has_line_info:
+        if df["Line"].map(_is_blank).any():
+            raise ValueError("Assign every time-study operation to a line when using line-specific routing.")
+        df = df.assign(Line=df["Line"].astype(str).str.strip())
+    groups = df.groupby("Line", sort=False) if has_line_info else [(None, df)]
 
-    # Average Cycle Time (and optional variability) per (Workstation, Operation).
-    agg_spec: dict = {"Cycle Time (s)": "mean"}
-    if has_min:
-        agg_spec["Min CT (s)"] = "mean"
-    if has_max:
-        agg_spec["Max CT (s)"] = "mean"
+    recipes_by_station = {}
+    for line_id, rows in groups:
+        product_names = {str(value).strip() for value in rows.get("Product", []) if not _is_blank(value)}
+        if len(product_names) > 1:
+            raise ValueError(f"Separate products into distinct line IDs before importing '{line_id or 'the time study'}'.")
+        if product_names:
+            products[line_id] = next(iter(product_names))
+        if "Order" in rows:
+            rows = rows.sort_values("Order", kind="stable")
+        visits = [ws for index, ws in enumerate(rows["Workstation"])
+                  if index == 0 or rows["Workstation"].iloc[index - 1] != ws]
+        if connect and has_line_info and len(set(visits)) != len(visits):
+            raise ValueError(f"Line '{line_id}' revisits a workstation. Re-entrant time-study routes need a separate modeling step.")
+        route_names[line_id] = list(dict.fromkeys(visits))
 
-    op_avg = (
-        df.groupby(["Workstation", "Operation"], sort=False)
-        .agg(agg_spec)
-        .reset_index()
-    )
-
-    # Operators required per (Workstation, Operation): distinct operator count
-    # when the Operator column is present, else default 1.
-    operators_map: dict[tuple[str, str], int] = {}
-    if has_operator:
-        op_counts = (
-            df.dropna(subset=["Operator"])
-            .assign(_op=lambda d: d["Operator"].astype(str).str.strip())
-            .groupby(["Workstation", "Operation"], sort=False)["_op"]
-            .nunique()
-        )
-        for key, cnt in op_counts.items():
-            operators_map[key] = int(cnt) if cnt and cnt > 0 else 1
-
-    def _build_operations(ws_name: str) -> list[Operation]:
-        """Build the ordered Operation list for a Workstation (per-workstation op_avg order)."""
-        ws_rows = op_avg[op_avg["Workstation"] == ws_name]
-        operations: list[Operation] = []
-        for _, row in ws_rows.iterrows():
-            op_name = str(row["Operation"])
-            ct = float(row["Cycle Time (s)"])
-
-            min_ct = None
-            if has_min and pd.notna(row.get("Min CT (s)")):
-                min_ct = float(row["Min CT (s)"])
-            max_ct = None
-            if has_max and pd.notna(row.get("Max CT (s)")):
-                max_ct = float(row["Max CT (s)"])
-            # Guard against inverted bounds that would fail the model validator.
-            if min_ct is not None and max_ct is not None and min_ct > max_ct:
-                min_ct, max_ct = max_ct, min_ct
-
-            operators_required = operators_map.get((ws_name, op_name), 1)
-
-            operations.append(Operation(
-                name=op_name[:50] if op_name else "Operation",
-                cycle_time=ct,
-                min_ct=min_ct,
-                max_ct=max_ct,
-                operators_required=operators_required,
-            ))
-        return operations
+        for ws_name, step_rows in rows.groupby("Workstation", sort=False):
+            operations = []
+            keys = ["Operation", "Order"] if has_line_info and "Order" in step_rows else "Operation"
+            for operation, observations in step_rows.groupby(keys, sort=False, dropna=False):
+                name = operation[0] if isinstance(operation, tuple) else operation
+                crew_values = [pd.to_numeric(value, errors="coerce") for value in observations.get("Crew Size", [])
+                               if not _is_blank(value)]
+                if any(pd.isna(value) or not float(value).is_integer() or value < 0 for value in crew_values):
+                    raise ValueError(f"Invalid simultaneous crew size for '{ws_name}' / '{name}'.")
+                if len(set(crew_values)) > 1:
+                    raise ValueError(f"Conflicting simultaneous crew sizes for '{ws_name}' / '{name}'.")
+                bounds = [observations[column].mean() if column in observations else None
+                          for column in ("Min CT (s)", "Max CT (s)")]
+                low, high = (float(value) if pd.notna(value) else None for value in bounds)
+                if low is not None and high is not None and low > high:
+                    low, high = high, low
+                operations.append(Operation(
+                    name=str(name)[:50] or "Operation",
+                    cycle_time=float(observations["Cycle Time (s)"].mean()),
+                    min_ct=low, max_ct=high,
+                    operators_required=int(crew_values[0]) if crew_values else 1,
+                    observed_operator_ids=sorted({str(value).strip() for value in observations.get("Operator", [])
+                                                  if not _is_blank(value)}),
+                ))
+            recipes_by_station.setdefault(ws_name, {})[line_id] = operations
 
     # Emit Stations in the given order. Positioning depends on connect mode:
     #   connect=False -> grid-wrap (today's behavior).
@@ -908,8 +883,9 @@ def build_layout(
     #                    (Multi-line layouts reposition stations per line below.)
     stations: list[Station] = []
     for idx, ws_name in enumerate(ordered_names):
-        operations = _build_operations(ws_name)
-        effective_ct = sum(op.cycle_time for op in operations)
+        recipes = recipes_by_station[ws_name]
+        operations = next(iter(recipes.values())) if len(recipes) == 1 else []
+        effective_ct = max(sum(op.cycle_time for op in recipe) for recipe in recipes.values())
 
         if connect:
             # Station k sits one step right of the Source (which is at index 0).
@@ -932,6 +908,7 @@ def build_layout(
             # Set the flat cycle_time to the effective cycle time for fallback consistency.
             cycle_time=effective_ct if effective_ct > 0 else 1.0,
             operations=operations,
+            line_operations=recipes if len(recipes) > 1 else {},
             line_ids=ws_line_ids,
         ))
 
@@ -939,7 +916,7 @@ def build_layout(
     # line name (id and name both the line string; no target/takt from import). This
     # marks the assignment explicit so resolve_lines takes the explicit path (Req 9.4).
     lines_info = (
-        [LineInfo(id=ln, name=str(ln)[:50]) for ln in line_order]
+        [LineInfo(id=ln, name=str(ln)[:50], product=products.get(ln)) for ln in line_order]
         if has_line_info else []
     )
 
@@ -955,7 +932,7 @@ def build_layout(
     # to the line. A workstation belonging to 2+ lines is a single shared Station object
     # that appears in every serving chain's connections.
     if has_line_info:
-        return _build_multiline_layout(stations, line_order)
+        return _build_multiline_layout(stations, lines_info, route_names, ordered_names)
 
     # ── Single connected-chain generation (Requirements 3, 5, 6, 10) ───────
     n = len(stations)
@@ -1001,7 +978,9 @@ def build_layout(
 
 def _build_multiline_layout(
     stations: list[Station],
-    line_order: list[str],
+    lines_info: list[LineInfo],
+    route_names: dict[str, list[str]],
+    ordered_names: list[str],
 ) -> Layout:
     """Build one Source -> ... -> Sink chain per line, sharing multi-line stations.
 
@@ -1032,11 +1011,10 @@ def _build_multiline_layout(
     LineInfo per line.
     """
     stations_by_id = {st.id: st for st in stations}
-
-    # ── Global positioning pass (positioning only, no structural change) ──────
-    # Per line, the ordered station list in the existing generation order.
-    line_stations_by_line: dict[str, list[Station]] = {
-        line_name: [st for st in stations if line_name in st.line_ids]
+    stations_by_name = dict(zip(ordered_names, stations))
+    line_order = [line.id for line in lines_info]
+    line_stations_by_line = {
+        line_name: [stations_by_name[name] for name in route_names[line_name]]
         for line_name in line_order
     }
     line_index_of = {line_name: idx for idx, line_name in enumerate(line_order)}
@@ -1104,12 +1082,12 @@ def _build_multiline_layout(
                 id=f"conn-import-{line_idx}-{k}",
                 source_id=node_ids[k],
                 target_id=node_ids[k + 1],
+                line_ids=[line_name],
                 transport_time=0,
                 transport_mode=TransportMode.NONE,
                 distance=0,
             ))
 
-    lines_info = [LineInfo(id=ln, name=str(ln)[:50]) for ln in line_order]
 
     # Emit stations in their original generation order (stations_by_id preserves the
     # single shared Station object) for a stable, de-duplicated station list.
@@ -1267,25 +1245,17 @@ def _sequence_and_summary_report(
     n = len(layout.stations)
     entries: list[ImportReportEntry] = []
 
-    if detection.detected and detection.signal == "order_column":
-        entries.append(ImportReportEntry(
-            kind="Sequence",
-            message=(
-                f"Sequence detected: auto-connected Source → {n} workstations → Sink."
-            ),
-        ))
-    elif detection.detected and detection.signal == "row_order":
-        # Row order was the signal (Req 7.4 / 9.3) and the line was auto-connected (Req 7.1).
-        entries.append(ImportReportEntry(
-            kind="Sequence",
-            message="Row order was used as the sequence (no order column present).",
-        ))
-        entries.append(ImportReportEntry(
-            kind="Sequence",
-            message=(
-                f"Sequence detected: auto-connected Source → {n} workstations → Sink."
-            ),
-        ))
+    if detection.detected:
+        if detection.signal == "row_order":
+            entries.append(ImportReportEntry(
+                kind="Sequence",
+                message="Row order was used as the sequence (no order column present).",
+            ))
+        if len(layout.lines) > 1:
+            summary = f"Sequence detected: auto-connected {len(layout.lines)} line routes across {n} workstations."
+        else:
+            summary = f"Sequence detected: auto-connected Source → {n} workstations → Sink."
+        entries.append(ImportReportEntry(kind="Sequence", message=summary))
     elif not detection.detected and detection.order_all_nonnumeric:
         entries.append(ImportReportEntry(
             kind="Sequence",
@@ -1375,11 +1345,26 @@ def import_time_study(
     # Merge machine attributes onto built stations, then rebuild the Layout with the
     # merged stations while preserving sources/sinks/connections.
     stations, machine_notes = apply_machine_attributes(layout.stations, combined_machine)
-    layout = layout.model_copy(update={"stations": stations, "source_feed_mode": "original"})
+    observed = sorted({str(value).strip() for value in cleaned.get("Operator", []) if not _is_blank(value)})
+    crew_rows = cleaned.get("Crew Size")
+    assumed = len(cleaned) if crew_rows is None else sum(_is_blank(value) for value in crew_rows)
+    layout = layout.model_copy(update={
+        "stations": stations,
+        "source_feed_mode": "demand" if layout.lines else "original",
+        "time_study_staffing": TimeStudyStaffing(
+            operation_records=len(cleaned), observed_operator_ids=observed, crew_size_assumptions=assumed),
+    })
+    report.append(ImportReportEntry(
+        kind="Summary",
+        message=(f"{len(observed)} distinct worker IDs recorded as observations. "
+                 f"Rows without Crew Size assume one worker per task ({assumed} rows). "
+                 "Enter available concurrent workforce before simulation."),
+    ))
 
     # Machine applied-count summary (Requirement 18.3), then machine notes (18.4).
     report.extend(_machine_applied_report(combined_machine, stations))
-    report.extend(order_notes)
+    if len(layout.lines) <= 1:
+        report.extend(order_notes)
     report.extend(machine_notes)
 
     # Sequence outcome + generated-count summary (Requirements 7.x, 9.3, 1.5, 18.5).

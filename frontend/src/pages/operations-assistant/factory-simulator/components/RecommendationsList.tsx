@@ -38,7 +38,7 @@ export const PROBLEM_LABELS: Record<string, string> = {
   walking_waste: "Transport Waste",
   line_imbalance: "Unbalanced Line",
   defect_waste: "Scrap and Defects",
-  setup_waste: "Setup and Changeover",
+  setup_waste: "Initial Setup",
   operation_move: "Move an Operation",
 };
 
@@ -166,13 +166,6 @@ export interface RecommendationsListProps {
  * problem type.
  */
 export function RecommendationsList({ result }: RecommendationsListProps) {
-  return <>
-    <p style={{ color: "#a8b8e8", fontSize: "0.74rem" }}>Diagnostic hypotheses from the current run. Use Auto-Optimize or rerun Simulation to test a change.</p>
-    <DiagnosticRecommendations result={result} />
-  </>;
-}
-
-function DiagnosticRecommendations({ result }: RecommendationsListProps) {
   const isMultiLine = (result.lines?.length ?? 0) >= 2;
 
   if (isMultiLine) {

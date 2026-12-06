@@ -527,7 +527,7 @@ export default function SimulatorCanvas({
         break;
       case "operator_pool":
         fillColor = "#e8daef";
-        sublabel = `${element.count} operators`;
+        sublabel = layout.applied_operator_count == null ? `${element.count} operators` : "Facility workforce override";
         break;
       default:
         fillColor = "#e9ecef";

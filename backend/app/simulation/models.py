@@ -38,6 +38,7 @@ class LineInfo(FiniteInputModel):
         description="Line_Target throughput (units/hr). None => fall back to global target.")
     takt_time: Optional[float] = Field(default=None, ge=0,
         description="Line takt (seconds). None => derive from effective target throughput.")
+    product: Optional[str] = None
     priority: int = Field(default=0,
         description="Ordering for Priority_By_Line scheduling; lower = higher priority.")
 
@@ -55,6 +56,8 @@ class Operation(FiniteInputModel):
     max_ct: Optional[float] = Field(default=None, ge=0, description="Slowest observed CT (variability)")
     operators_required: int = Field(ge=0, default=1,
         description="Operators needed to run this operation (0 = fully automated)")
+
+    observed_operator_ids: list[str] = Field(default_factory=list, description="Time-study observation identifiers, not concurrent labor")
 
     @model_validator(mode="after")
     def check_ct_bounds(self):
@@ -98,7 +101,7 @@ class Station(FiniteInputModel):
     x: float
     y: float
     cycle_time: float = Field(gt=0, description="Flat fallback cycle time (used when operations empty)")
-    num_machines: int = Field(ge=1, default=1, description="Parallel machines at this station")
+    num_machines: int = Field(ge=1, default=1, description="Parallel physical machines, or manual work positions if unequipped")
     operators_required: int = Field(ge=0, default=1,
         description="Flat fallback operators (used when operations empty; 0=automated)")
     has_machine: bool = Field(default=True,
@@ -107,10 +110,12 @@ class Station(FiniteInputModel):
                     "no machine means nothing can do the work.")
     reliability: float = Field(ge=1, le=100, default=100.0, description="Uptime percentage (100=never breaks)")
     scrap_rate: float = Field(ge=0, le=99, default=0.0, description="Percentage of units scrapped")
-    setup_time: float = Field(ge=0, default=0.0, description="Setup/changeover time in seconds")
+    setup_time: float = Field(ge=0, default=0.0, description="One-time station initialization in seconds")
     variability: float = Field(ge=0, le=1, default=0.1, description="Cycle time variability (0=exact, 1=high)")
     operations: list[Operation] = Field(default_factory=list,
         description="Ordered operations. Empty => use flat cycle_time / operators_required.")
+    line_operations: dict[str, list[Operation]] = Field(default_factory=dict,
+        description="Ordered recipes indexed by production line. Shared equipment capacity is unchanged.")
     # Behavior when this station has 2+ outgoing connections (a split):
     #   "either" -> each unit goes to ONE downstream path (alternative routing),
     #               load-balanced to the least-busy path.
@@ -124,9 +129,25 @@ class Station(FiniteInputModel):
     shared_schedule: Literal["fcfs", "round_robin", "priority"] = Field(default="fcfs",
         description="How a shared station orders work across lines. fcfs = first come first served.")
 
+    def recipe_for(self, line_id: str | None) -> list[Operation]:
+        if self.line_operations:
+            if line_id not in self.line_operations:
+                raise ValueError(f"Station '{self.name}' has no recipe for line '{line_id}'.")
+            return self.line_operations[line_id]
+        return self.operations
+
+    def all_operations(self) -> list[Operation]:
+        return [op for recipe in self.line_operations.values() for op in recipe] if self.line_operations else self.operations
+
+    def cycle_time_for(self, line_id: str | None) -> float:
+        operations = self.recipe_for(line_id)
+        return sum(op.cycle_time for op in operations) if operations else self.cycle_time
+
     @property
     def effective_cycle_time(self) -> float:
         """Sum of operations' cycle times; falls back to flat cycle_time when empty."""
+        if self.line_operations:
+            return max(sum(op.cycle_time for op in recipe) for recipe in self.line_operations.values())
         if self.operations:
             return sum(op.cycle_time for op in self.operations)
         return self.cycle_time
@@ -134,6 +155,8 @@ class Station(FiniteInputModel):
     @property
     def total_operators_required(self) -> int:
         """Sum of operations' operators_required; falls back to flat value when empty."""
+        if self.line_operations:
+            return max((op.operators_required for op in self.all_operations()), default=0)
         if self.operations:
             return sum(op.operators_required for op in self.operations)
         return self.operators_required
@@ -189,6 +212,7 @@ class Connection(FiniteInputModel):
     id: str
     source_id: str
     target_id: str
+    line_ids: list[str] = Field(default_factory=list, description="Allowed product lines. Empty means infer from the connected elements.")
     transport_time: float = Field(ge=0, default=0.0, description="Transport time in seconds")
     transport_mode: TransportMode = TransportMode.NONE
     distance: float = Field(ge=0, default=0.0, description="Physical distance in meters (for walking waste calc)")
@@ -210,6 +234,12 @@ class FloorPlan(BaseModel):
     data_url: Optional[str] = None
 
 
+class TimeStudyStaffing(BaseModel):
+    operation_records: int
+    observed_operator_ids: list[str]
+    crew_size_assumptions: int
+
+
 class Layout(BaseModel):
     """Complete factory floor layout with all element types."""
     schema_version: int = 4
@@ -218,6 +248,8 @@ class Layout(BaseModel):
     buffers: list[Buffer] = []
     sinks: list[Sink] = []
     operator_pools: list[OperatorPool] = []
+    time_study_staffing: Optional[TimeStudyStaffing] = None
+    replay_seed: Optional[int] = None
     applied_operator_count: Optional[int] = Field(default=None, ge=0, description="Saved facility-wide concurrent workforce")
     source_feed_mode: Literal["original", "demand"] = Field(default="demand",
         description="Original per-source batch rates or feed planned from total finished-unit demand")
@@ -237,7 +269,7 @@ class SimulationConfig(FiniteInputModel):
     target_throughput: Optional[float] = Field(default=None, ge=0, description="Target units/hour for gap analysis")
     takt_time: Optional[float] = Field(default=None, ge=0, description="Takt time in seconds")
     operator_count: Optional[int] = Field(default=None, ge=0,
-        description="Supplied operators for the line. None => use sum of operator pools / requirements.")
+        description="Concurrent facility workforce. None uses the layout override or configured pool counts.")
     seed: Optional[int] = Field(default=None,
         description="Optional RNG seed. When set, the simulation is reproducible. "
                     "Used by Auto-Optimize so the before and after runs are an "
@@ -387,6 +419,10 @@ class PerLineResult(BaseModel):
     takt_time: Optional[float] = None
     throughput_gap_pct: Optional[float] = None
     shared_station_ids: list[str] = []
+    finished_units: int = 0
+    scrapped_units: int = 0
+    in_transit_wip: float = 0.0
+    finished_by_sink: dict[str, int] = Field(default_factory=dict)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -454,6 +490,7 @@ class SimulationResult(BaseModel):
     source_raw_rates: dict[str, float] = Field(default_factory=dict)
     nominal_serial_rate: Optional[float] = None
     simulation_duration: float
+    in_transit_wip: float = 0.0
     random_seed: Optional[int] = None
     target_throughput: Optional[float] = None
     throughput_gap_pct: Optional[float] = None  # % below target

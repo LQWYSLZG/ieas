@@ -195,10 +195,17 @@ def validate_layout(layout: Layout) -> list[str]:
     # Each affected Station is named.
     for station in layout.stations:
         invalid_ect = False
+        if station.line_operations:
+            if (station.operations or set(station.line_operations) != set(station.line_ids)
+                    or any(not recipe for recipe in station.line_operations.values())):
+                errors.append(f"Station '{station.name}' needs exactly one nonempty recipe for every assigned line.")
+            if not station.has_machine and any(not any(op.operators_required for op in recipe)
+                                               for recipe in station.line_operations.values()):
+                errors.append(f"Each recipe at manual station '{station.name}' requires labor.")
 
-        if station.operations:
+        if station.all_operations():
             # Any operation with a blank/non-positive cycle time makes the station invalid (11.7).
-            for op in station.operations:
+            for op in station.all_operations():
                 if op.cycle_time is None or op.cycle_time <= 0:
                     invalid_ect = True
                     break
@@ -296,5 +303,13 @@ def validate_layout(layout: Layout) -> list[str]:
         if cyclic_station_names:
             names = ", ".join(cyclic_station_names)
             errors.append(f"Directed cycle among: {names}")
+
+    if not errors:
+        from .lines import resolve_lines
+        from .routing import product_routes
+        try:
+            product_routes(layout, resolve_lines(layout))
+        except ValueError as error:
+            errors.append(str(error))
 
     return errors

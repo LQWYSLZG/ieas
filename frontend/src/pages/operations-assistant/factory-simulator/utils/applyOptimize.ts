@@ -94,9 +94,12 @@ function recipesMatch(current: Layout, proposed: Layout): boolean {
   const currentById = new Map(current.stations.map(s => [s.id, s]));
   if (currentById.size !== proposed.stations.length ||
       new Set(proposed.stations.map(s => s.id)).size !== currentById.size) return false;
+  const lineRecipes = (station: Station) => JSON.stringify(Object.entries(station.line_operations ?? {})
+    .sort(([a], [b]) => a.localeCompare(b)).map(([line, operations]) => [line, operations.map(op =>
+      [op.name, op.cycle_time, op.min_ct ?? null, op.max_ct ?? null, op.operators_required, op.observed_operator_ids ?? []])]));
   for (const station of proposed.stations) {
     const old = currentById.get(station.id);
-    if (!old || (old.operations.length === 0) !== (station.operations.length === 0) ||
+    if (!old || lineRecipes(old) !== lineRecipes(station) || (old.operations.length === 0) !== (station.operations.length === 0) ||
         !Number.isSafeInteger(station.num_machines) || station.num_machines < 1) return false;
   }
   const tasks = (layout: Layout) => layout.stations.flatMap(s => s.operations.map(op =>

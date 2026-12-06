@@ -1,4 +1,3 @@
-import { LineBalancerPanel } from "./LineBalancerPanel";
 import { useToolSetting } from "../../../../platform/workspace/tool-settings";
 /**
  * ConstraintsForm: the user-editable constraints for an Auto-Optimize run.
@@ -37,7 +36,6 @@ import { useToolSetting } from "../../../../platform/workspace/tool-settings";
  */
 
 import { useMemo } from "react";
-import { totalOperatorsRequired } from "../utils/operations";
 import { HelpIcon } from "./HelpIcon";
 import type {
   Layout,
@@ -354,10 +352,7 @@ export function usesSerialPrecedence(layout: Layout): boolean {
 function currentOperatorTotal(layout: Layout): number {
   if (layout.applied_operator_count != null) return layout.applied_operator_count;
   if (layout.operator_pools.length) return layout.operator_pools.reduce((sum, pool) => sum + pool.count, 0);
-  return layout.stations.reduce(
-    (sum, s) => sum + totalOperatorsRequired(s as Station),
-    0,
-  );
+  return 0;
 }
 
 /** Current total machines across all stations (Machine_Cap default). */
@@ -424,7 +419,7 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
   function emit(next: OptimizeConstraints, advanced: boolean) {
     const effective: OptimizeConstraints = advanced
       ? next
-      : { ...next, operator_cap: 0, machine_cap: 0, per_station_machine_limit: null };
+      : { ...next, operator_cap: 0, machine_cap: 0, per_station_machine_limit: null, manual_slot_limit: null, max_average_wip: null, max_average_lead_time: null };
     onChange?.(effective);
   }
 
@@ -629,6 +624,10 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
   }
 
   const hasOperations = operations.length > 0;
+  const serialMoves = usesSerialPrecedence(layout) && layout.stations.every(s =>
+    (s.line_ids?.length ?? 0) < 2 && Object.keys(s.line_operations ?? {}).length === 0);
+  const hasMachines = layout.stations.some(s => s.has_machine !== false);
+  const hasManualSlots = layout.stations.some(s => s.has_machine === false);
 
   return (
     <div className="constraints-form">
@@ -659,18 +658,18 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
           <option value="95">95% (most aggressive)</option>
         </select>
 
-        <label style={{ ...checkRowStyleLocal, marginTop: "12px" }}>
+        {hasMachines && <label style={{ ...checkRowStyleLocal, marginTop: "12px" }}>
           <input type="checkbox" checked={constraints.allow_add_machines}
             onChange={e => commit({ ...constraints, allow_add_machines: e.target.checked })}
             style={{ width: "auto", margin: 0 }} />
           Allow adding machines
-          <HelpIcon text="Allows more physical machines at equipped stations. When off, increases require verified interchangeable equipment transfers with no net purchase. Manual work slots stay fixed. The search can still add shared operators within staffing limits." />
-        </label>
+          <HelpIcon text="Allows more physical machines at equipped stations. Turn this off to prohibit purchases. Transfers require a separate compatibility declaration. Manual processing slots have their own limit." />
+        </label>}
 
-        {!constraints.allow_add_machines && (
+        {hasMachines && !constraints.allow_add_machines && (
           <details style={{ marginTop: "8px" }}>
-            <summary>Compatible equipment transfers</summary>
-            <p style={helpTextStyle}>Enter the same group name for stations only when their physical machines are interchangeable. Unassigned stations cannot receive a transfer.</p>
+            <summary>Existing equipment transfers (optional)</summary>
+            <p style={helpTextStyle}>Leave groups blank to prohibit transfers. Set a common group only after confirming equipment compatibility. Review lists the modeled donor and receiver; it does not evaluate relocation work or cost.</p>
             {layout.stations.filter(s => s.has_machine !== false).map(s => (
               <label key={s.id} style={labelRowStyle}>{s.name} [{s.id}]
                 <input
@@ -775,6 +774,29 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
                 <p role="alert" style={errorTextStyle}>{perStationLimitError}</p>
               )}
             </div>
+            <div style={twoColStyle}>
+              {([
+                ...(hasManualSlots ? [["manual_slot_limit", "Max manual slots per station", 1, 1]] as const : []),
+                ["max_average_wip", "Max average WIP (units)", 0, 0.1],
+                ["max_average_lead_time", "Max average lead time (sec)", 0.1, 0.1],
+              ] as const).map(([key, label, min, step]) => (
+                <label key={key} style={{ ...labelRowStyle, flex: 1 }}>
+                  {label}
+                  <input type="number" min={min} step={step} value={constraints[key] ?? ""}
+                    placeholder={key === "manual_slot_limit" ? "Keep slots fixed" : "No limit"}
+                    style={inputStyle}
+                    onChange={e => {
+                      const raw = e.target.value;
+                      const value = Number(raw);
+                      if (raw === "" || (Number.isFinite(value) && value >= min &&
+                          (key !== "manual_slot_limit" || (Number.isInteger(value) && value <= 999)))) {
+                        commit({ ...constraints, [key]: raw === "" ? null : value });
+                      }
+                    }} />
+                </label>
+              ))}
+            </div>
+            <p style={helpTextStyle}>Flow limits apply to the factory’s measured averages on each screening run. A manual slot cap enables position changes at every manual station.</p>
           </div>
         )}
       </div>
@@ -809,6 +831,8 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
         </p>
       </div>
 
+      {!serialMoves && <p style={helpTextStyle}>The optimizer preserves operation assignments on this network and searches workforce and station capacity.</p>}
+      {serialMoves && <>
       {/* Station locks */}
       <div style={groupStyle}>
         <div style={groupTitleStyle}>
@@ -1011,10 +1035,7 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
           </>
         )}
       </div>
-      <details style={groupStyle}>
-        <summary style={groupTitleStyle}>Line Balance</summary>
-        <LineBalancerPanel eligibility={constraints.operation_eligibility} locks={constraints.locks} precedence={constraints.precedence} />
-      </details>
+      </>}
     </div>
   );
 }

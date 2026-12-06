@@ -5,6 +5,7 @@ import math
 
 from .lines import LineAssignment
 from .models import Layout, SimulationConfig
+from .routing import product_routes
 
 MAX_AUTO_RAW_PER_HOUR = 20_000
 MIN_PLANNING_YIELD = 0.02
@@ -30,11 +31,10 @@ def plan_demand(layout: Layout, config: SimulationConfig, assignment: LineAssign
     for source in layout.sources:
         by_line[assignment.element_lines[source.id][0]].append(source)
     station_yield = {s.id: 1 - s.scrap_rate / 100 for s in layout.stations}
-    outgoing = defaultdict(list)
-    for edge in layout.connections:
-        outgoing[edge.source_id].append(edge.target_id)
+    routes = product_routes(layout, assignment)
 
     def route_yield(source_id):
+        outgoing = routes[assignment.element_lines[source_id][0]]
         # Serial paths get their exact expected quality yield. For branching,
         # count each reachable workstation once, including every possible route.
         # This conservative planning estimate leaves routing and yield validation
@@ -47,7 +47,7 @@ def plan_demand(layout: Layout, config: SimulationConfig, assignment: LineAssign
             if item not in visited:
                 visited.add(item)
                 quality *= station_yield.get(item, 1)
-                pending.extend(outgoing[item])
+                pending.extend(edge.target_id for edge in outgoing.get(item, []))
         return quality
 
     yields = {source.id: route_yield(source.id) for source in layout.sources}

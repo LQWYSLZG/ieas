@@ -5,9 +5,7 @@ reliability, scrap, setup), Buffers (blocking/starving), Sinks, a shared operato
 pool, and Transport.
 
 Task 16.1 reworks the engine to be operator-gated:
-  * A single shared operator-pool SimPy ``Resource`` is sized to the SUPPLIED
-    operator count (config.operator_count, else sum of operator_pools[*].count,
-    else the layout's total operators required).
+  * A shared SimPy container is sized to explicitly available concurrent labor.
   * Each Station executes its Operations in order. An Operation requiring 0
     operators is FULLY AUTOMATED and never acquires an operator; an Operation
     requiring N > 0 operators acquires N operator units from the pool BEFORE
@@ -21,6 +19,8 @@ value-added metrics; this rework leaves clear seams for those.
 """
 
 from time import monotonic
+from collections import defaultdict
+from contextlib import contextmanager
 import simpy
 import random
 from typing import Optional
@@ -56,22 +56,16 @@ def _clamp_span(start: float, end: float, warmup: float) -> float:
 
 
 def _resolve_operator_capacity(layout: Layout, config: SimulationConfig) -> int:
-    """Resolve the supplied operator-pool capacity.
-
-    Order of precedence:
-      1. ``config.operator_count`` when not None.
-      2. Applied layout workforce, when present.
-      3. Sum of ``layout.operator_pools[*].count`` when any pools exist.
-      4. The layout's total operators required
-         (sum over stations of ``station.total_operators_required``).
-    """
+    """Use concurrent staffing supplied by the scenario or factory layout."""
     if config.operator_count is not None:
         return int(config.operator_count)
     if layout.applied_operator_count is not None:
         return layout.applied_operator_count
     if layout.operator_pools:
         return sum(p.count for p in layout.operator_pools)
-    return sum(s.total_operators_required for s in layout.stations)
+    if any(s.total_operators_required for s in layout.stations):
+        raise ValueError("Set the available concurrent workforce before running this layout.")
+    return 0
 
 
 class SimulationBudgetExceeded(TimeoutError):
@@ -102,12 +96,16 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
     # else connectivity auto-default). The assignment is the single source of
     # truth the results assembly consumes to build the per-line breakdown. This
     # does not touch any aggregate computation below.
+    from .routing import product_routes
     line_assignment = resolve_lines(layout)
+    routes = product_routes(layout, line_assignment)
     demand = demand if demand is not None else plan_demand(layout, config, line_assignment)
 
     # ─── Optional reproducibility seam ───────────────────────────────
     # Explicit seeding only: default behavior remains non-deterministic.
     seed = getattr(config, "seed", None)
+    if seed is None:
+        seed = layout.replay_seed
     if seed is None:
         seed = SIMULATION_SEED if SIMULATION_SEED is not None else random.SystemRandom().getrandbits(32)
     rng = random.Random(seed)  # isolate each run; never mutate global random state
@@ -238,6 +236,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
             self.scrapped = 0
             self.scrapped_by_line = {}
             self.breakdown_time = 0.0
+            self.setup_started = False
             self.operator_wait_time = 0.0
             # Per-operation sampled cycle-time accumulation keyed by operation
             # name: {name: [sum_ct, count]}. Populated in run_operation; used to
@@ -259,6 +258,12 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
             self.starved_by_line: dict[str, float] = {}
             self.down_by_line: dict[str, float] = {}
             self.processed_by_line: dict[str, int] = {}
+            self.nominal_work = 0.0
+            self.queue_seconds_by_line = defaultdict(float)
+            self.occupancy_seconds_by_line = defaultdict(float)
+            self.active_visits = {}
+            self.line_operation_times = defaultdict(dict)
+            self.crew_seconds_by_line = defaultdict(float)
 
         def _add_line(self, d: dict, line_id, amount):
             """Add ``amount`` to per-line dict ``d`` under ``line_id`` safely.
@@ -271,7 +276,10 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
                 return
             d[line_id] = d.get(line_id, 0) + amount
 
-        def record_operation_ct(self, name: str, ct: float):
+        def record_operation_ct(self, name: str, ct: float, line_id, crew: int):
+            item = self.line_operation_times[line_id].setdefault(name, [0.0, 0, crew])
+            item[0] += ct
+            item[1] += 1
             entry = self.op_ct_sums.get(name)
             if entry is None:
                 self.op_ct_sums[name] = [ct, 1.0]
@@ -302,7 +310,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
             self._last_level = 0
 
         def update(self, current_time: float, container: simpy.Store):
-            dt = current_time - self._last_time
+            dt = _clamp_span(self._last_time, current_time, warmup)
             self.level_integral += self._last_level * dt
             self._last_time = current_time
             level = len(container.items)
@@ -342,7 +350,14 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
     # Expected branch count at each merge station == its incoming-connection
     # count (well-formed split→merge). Attached to a unit when it is fanned out
     # by an "all" split so downstream merges know how many copies to join.
-    merge_expect_map: dict[str, int] = dict(merge_incoming_count)
+    merge_expect_by_line = {}
+    for line_id, per_node in routes.items():
+        counts = defaultdict(int)
+        for connections in per_node.values():
+            for edge in connections:
+                if edge.target_id in station_map:
+                    counts[edge.target_id] += 1
+        merge_expect_by_line[line_id] = counts
 
     # Global unit-id counter: every physical unit created at a source gets a
     # unique, incrementing id. Branch-copies of the SAME physical unit (spawned
@@ -385,6 +400,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
     # unchanged. Declared here as closure variables so the results tail (Task 21)
     # can read them from the same scope.
     completed_by_line: dict[str, int] = {}
+    finished_by_sink_by_line = defaultdict(lambda: defaultdict(int))
     lead_times_by_line: dict[str, list[float]] = {}
 
     # ─── Process Logic ───────────────────────────────────────────────
@@ -454,7 +470,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
             span = _post_warmup_span(t_proc, env.now)
             tracker.busy_time += span
             tracker._add_line(tracker.busy_by_line, line_id, span)
-            tracker.record_operation_ct(op_record_name, ct)
+            tracker.record_operation_ct(op_record_name, ct, line_id, need)
             tracker.total_cycle_time += ct
             if env.now > warmup:
                 total_value_added_time[0] += ct
@@ -476,7 +492,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
                 labor_wait_count += 1
                 tracker.operator_wait_time += _post_warmup_span(t_request, env.now)
             t_proc = env.now
-            labor_processing[ticket] = (tracker, t_proc, need)
+            labor_processing[ticket] = (tracker, t_proc, need, line_id)
             busy_operators += need
             if env.now >= warmup:
                 peak_busy_operators = max(peak_busy_operators, busy_operators)
@@ -489,8 +505,9 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
             operator_pool.put(need)
             tracker.busy_time += span
             tracker._add_line(tracker.busy_by_line, line_id, span)
-            tracker.record_operation_ct(op_record_name, ct)
+            tracker.record_operation_ct(op_record_name, ct, line_id, need)
             tracker.work_content += span * need
+            tracker.crew_seconds_by_line[line_id] += span * need
             tracker.total_cycle_time += ct
             if env.now > warmup:
                 total_value_added_time[0] += ct
@@ -590,8 +607,52 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
             "id": unit["id"],
             "entry_time": unit["entry_time"],
             "line_id": unit.get("line_id"),
-            "_merge_expect": merge_expect_map,
+            "_merge_expect": merge_expect_by_line[unit["line_id"]],
         }
+
+    @contextmanager
+    def track_visit(tracker, request, unit):
+        key = unit["id"]
+        line = unit["line_id"]
+        visit = [line, env.now, None, None, 0.0]
+        tracker.active_visits[key] = visit
+        try:
+            with request:
+                yield visit
+        finally:
+            _close_visit(tracker, visit, env.now)
+            tracker.active_visits.pop(key, None)
+
+    def _close_visit(tracker, visit, end):
+        line, start, granted, transfer_started, transferred = visit
+        if transfer_started is not None:
+            transferred += _post_warmup_span(transfer_started, end)
+        tracker.queue_seconds_by_line[line] += _post_warmup_span(start, end if granted is None else granted)
+        tracker.occupancy_seconds_by_line[line] += _post_warmup_span(start, end) - transferred
+
+    transit_active = {}
+    active_repairs = {}
+    transit_seconds_by_line = defaultdict(float)
+
+    def transport(edge, unit, visit=None):
+        if edge.transport_time <= 0:
+            return
+        ticket = object()
+        line = unit["line_id"]
+        started = env.now
+        transit_active[ticket] = (line, started)
+        if visit is not None:
+            visit[3] = started
+        yield env.timeout(edge.transport_time)
+        span = _post_warmup_span(started, env.now)
+        transit_seconds_by_line[line] += span
+        del transit_active[ticket]
+        if visit is not None:
+            visit[3] = None
+            visit[4] += span
+        if span:
+            total_transport_time[0] += span
+            total_transport_distance[0] += edge.distance * span / edge.transport_time
 
     def process_at_station(env: simpy.Environment, station_id: str, unit: dict,
                            upstream: Optional["StationTracker"] = None):
@@ -692,7 +753,8 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
         # BLOCKED time for the upstream station that is trying to hand off its
         # completed unit (Req 13.6); the unit cannot leave upstream until this
         # station has capacity.
-        with machine_request as machine_req:
+        machine_req = machine_request
+        with track_visit(tracker, machine_req, unit) as visit:
             tracker.update_queue(env.now, resource)
             # ─── Direct starvation measurement ───────────────────────
             # A unit has just arrived at this station and is about to begin its
@@ -710,6 +772,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
                 tracker._add_line(tracker.starved_by_line, unit.get("line_id"), span)
             t_acquire = env.now
             yield machine_req
+            visit[2] = env.now
             if upstream is not None:
                 span = _post_warmup_span(t_acquire, env.now)
                 upstream.blocked_time += span
@@ -722,24 +785,29 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
 
             # Check for breakdown. Repair time counts toward IDLE (Req 13.7).
             if is_station_broken(station):
-                repair_time = station.effective_cycle_time * 0.5
+                repair_time = station.cycle_time_for(unit["line_id"]) / (station.reliability / 100)
                 t_repair = env.now
+                repair_ticket = object()
+                active_repairs[repair_ticket] = (tracker, unit["line_id"], t_repair)
                 yield env.timeout(repair_time)
+                del active_repairs[repair_ticket]
                 span = _post_warmup_span(t_repair, env.now)
                 tracker.breakdown_time += span
                 tracker._add_line(tracker.down_by_line, unit.get("line_id"), span)
 
             # Setup time: only applies if station was idle (no prior unit).
-            if station.setup_time > 0 and tracker.units_processed == 0:
+            if station.setup_time > 0 and not tracker.setup_started:
+                tracker.setup_started = True
                 yield env.timeout(station.setup_time)
 
             # Per-Operation execution. Fall back to a single synthetic step when
             # the station has no operations list.
-            operations = station.operations if station.operations else synthetic_operations(station)
+            operations = station.recipe_for(unit["line_id"]) or synthetic_operations(station)
             for operation in operations:
                 yield from run_operation(env, station, tracker, operation, unit.get("line_id"))
 
             tracker.units_processed += 1
+            tracker.nominal_work += station.cycle_time_for(unit["line_id"])
             tracker._add_line(tracker.processed_by_line, unit.get("line_id"), 1)
 
             # Scrap check
@@ -770,7 +838,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
             if unit["id"] in rejected_branch_units:
                 tracker.last_free_time = env.now
                 return
-            downstream_conns = outgoing.get(station_id, [])
+            downstream_conns = routes[unit["line_id"]].get(station_id, [])
 
             # ─── "all" fan-out (parallel work) ───────────────────────
             # When this station's split_mode is "all" and it has 2+ downstream
@@ -796,11 +864,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
                                           and chosen_conn.target_id in buffer_map) else None
 
             if buffer_conn is not None:
-                if buffer_conn.transport_time > 0:
-                    yield env.timeout(buffer_conn.transport_time)
-                    if env.now > warmup:
-                        total_transport_time[0] += buffer_conn.transport_time
-                        total_transport_distance[0] += buffer_conn.distance
+                yield from transport(buffer_conn, unit, visit)
                 yield from process_at_buffer(env, buffer_conn.target_id, unit, tracker)
                 # Unit accepted into the buffer; machine frees now.
                 tracker.last_free_time = env.now
@@ -883,9 +947,9 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
         """
         container = buffer_containers[buffer_id]
         tracker = buffer_trackers[buffer_id]
-        downstream_conns = outgoing.get(buffer_id, [])
         while True:
             unit = yield container.get()
+            downstream_conns = routes[unit["line_id"]].get(buffer_id, [])
             tracker.update(env.now, container)
             # From here the buffer is the origin of the next handoff; the
             # upstream station is no longer blocked once its unit is in the
@@ -906,6 +970,9 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
         # split→merge layouts only one copy ever reaches the sink anyway. Lead
         # time uses the ORIGINAL unit's shared ``entry_time``.
         uid = unit["id"]
+        sink_line = sink_map[sink_id].line_id
+        if sink_line is not None and sink_line != unit["line_id"]:
+            raise ValueError(f"Line '{unit['line_id']}' cannot finish at sink '{sink_id}'.")
         if env.now > warmup and uid not in completed_unit_ids and uid not in rejected_branch_units:
             completed_unit_ids.add(uid)
             completed_units[0] += 1
@@ -917,16 +984,13 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
             lid = unit.get("line_id")
             if lid is not None:
                 completed_by_line[lid] = completed_by_line.get(lid, 0) + 1
+                finished_by_sink_by_line[lid][sink_id] += 1
                 lead_times_by_line.setdefault(lid, []).append(env.now - unit["entry_time"])
         yield env.timeout(0)
 
     def forward_entity(env: simpy.Environment, conn: Connection, unit: dict,
                        upstream: Optional["StationTracker"] = None):
-        if conn.transport_time > 0:
-            yield env.timeout(conn.transport_time)
-            if env.now > warmup:
-                total_transport_time[0] += conn.transport_time
-                total_transport_distance[0] += conn.distance
+        yield from transport(conn, unit)
 
         target_id = conn.target_id
         if target_id in station_map:
@@ -962,7 +1026,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
                 # an "all" fan-out will SHARE this id (see _fanout_unit).
                 unit_id_counter[0] += 1
                 unit = {"id": unit_id_counter[0], "entry_time": env.now, "line_id": line_id}
-                downstream_conns = outgoing.get(source.id, [])
+                downstream_conns = routes[line_id].get(source.id, [])
                 if not downstream_conns:
                     continue
 
@@ -993,8 +1057,21 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
     pending_labor_requests = len(labor_requests)
     for tracker, started, _ in labor_requests.values():
         tracker.operator_wait_time += _post_warmup_span(started, duration)
-    for tracker, started, crew in labor_processing.values():
-        tracker.work_content += _post_warmup_span(started, duration) * crew
+    for tracker, started, crew, line in labor_processing.values():
+        span = _post_warmup_span(started, duration)
+        tracker.work_content += span * crew
+        tracker.crew_seconds_by_line[line] += span * crew
+    for tracker, line, started in active_repairs.values():
+        span = _post_warmup_span(started, duration)
+        tracker.breakdown_time += span
+        tracker._add_line(tracker.down_by_line, line, span)
+    for line, started in transit_active.values():
+        transit_seconds_by_line[line] += _post_warmup_span(started, duration)
+    for buf in layout.buffers:
+        buffer_trackers[buf.id].update(duration, buffer_containers[buf.id])
+    for tracker in station_trackers.values():
+        for visit in tracker.active_visits.values():
+            _close_visit(tracker, visit, duration)
     peak_busy_operators = max(peak_busy_operators, busy_operators)
 
     # ─── Calculate Results ───────────────────────────────────────────
@@ -1028,7 +1105,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
 
     _supplied_operators = operator_capacity
     _total_required = max((op.operators_required for s in layout.stations
-                           for op in (s.operations or [s])), default=0)
+                           for op in (s.all_operations() or [s])), default=0)
     # Low observed use is not a station-level staffing recommendation.
 
     for station in layout.stations:
@@ -1037,19 +1114,20 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
         # per machine per second. The four buckets partition this budget.
         max_capacity = effective_duration * station.num_machines
         station_max_capacity[station.id] = max_capacity
-        avg_queue = tracker.queue_time_integral / effective_duration if effective_duration > 0 else 0.0
+        avg_queue = sum(tracker.queue_seconds_by_line.values()) / effective_duration
         # Average occupancy (in service + queued) over the window, the real WIP
         # held AT this station. Used for the measured line WIP so a smoothly
         # flowing station still contributes its in-service unit(s).
-        avg_occupancy = tracker.occupancy_time_integral / effective_duration if effective_duration > 0 else 0.0
+        avg_occupancy = sum(tracker.occupancy_seconds_by_line.values()) / effective_duration
         station_avg_occupancy[station.id] = avg_occupancy
         effective_ct = station.effective_cycle_time
         avg_ct = tracker.total_cycle_time / tracker.units_processed if tracker.units_processed > 0 else effective_ct
 
         # OEE = Availability × Performance × Quality
-        availability = station.reliability / 100.0
-        performance = min(effective_ct / avg_ct, 1.0) if avg_ct > 0 else 1.0
-        quality = 1.0 - (station.scrap_rate / 100.0)
+        observed_time = tracker.busy_time + tracker.breakdown_time
+        availability = tracker.busy_time / observed_time if observed_time else 0.0
+        performance = min(tracker.nominal_work / tracker.total_cycle_time, 1.0) if tracker.total_cycle_time else 0.0
+        quality = 1 - tracker.scrapped / tracker.units_processed if tracker.units_processed else 0.0
         oee = availability * performance * quality * 100.0
 
         # ─── Time accounting (buckets sum to 100% ± 1%) ──────────────
@@ -1290,7 +1368,10 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
     # Measured WIP: units held in buffers plus units AT each station (in service
     # plus queued). Counting in-service units is what keeps a producing line
     # from falsely reporting 0 WIP when no backlog forms.
-    wip_total = sum(bm.avg_level for bm in buffer_metrics_list) + sum(sm.avg_occupancy for sm in station_metrics_list)
+    transit_wip = {line: seconds / effective_duration for line, seconds in transit_seconds_by_line.items()}
+    in_transit_wip = sum(transit_wip.values())
+    wip_total = (sum(bm.avg_level for bm in buffer_metrics_list) + in_transit_wip
+                 + sum(station_avg_occupancy.values()))
 
     # Value-Added Ratio (Process Cycle Efficiency), clamped to [0, 100].
     completed = completed_units[0]
@@ -1333,6 +1414,10 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
             "processed": dict(tr.processed_by_line),
             "work_content": tr.work_content,
             "scrap_by_line": dict(tr.scrapped_by_line),
+            "occupancy_by_line": dict(tr.occupancy_seconds_by_line),
+            "queue_by_line": dict(tr.queue_seconds_by_line),
+            "operation_times_by_line": dict(tr.line_operation_times),
+            "crew_seconds_by_line": dict(tr.crew_seconds_by_line),
         }
 
     per_line_results = assemble_per_line_results(
@@ -1355,6 +1440,8 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
         hours=hours,
         effective_duration=effective_duration,
         supplied_operators=supplied_operators,
+        transit_wip=transit_wip,
+        finished_by_sink_by_line=finished_by_sink_by_line,
     )
 
     return SimulationResult(
@@ -1373,6 +1460,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
         lines=per_line_results,
         simulation_duration=duration,
         random_seed=seed,
+        in_transit_wip=round(in_transit_wip, 3),
         target_throughput=demand.facility or config.target_throughput,
         source_raw_rates=demand.raw_rates,
         nominal_serial_rate=nominal_serial_rate(layout),

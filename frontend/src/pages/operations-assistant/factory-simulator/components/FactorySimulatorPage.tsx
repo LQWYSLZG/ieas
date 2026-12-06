@@ -169,7 +169,6 @@ type WorkflowStage = "Setup" | "Simulate" | "Optimize";
 
 const STAGES: WorkflowStage[] = ["Setup", "Simulate", "Optimize"];
 
-const replayByLayout = new WeakMap<Layout, { key: string; seed: number }>();
 
 function FactorySimulatorContent() {
   const { layout, dispatch } = useLayout();
@@ -203,7 +202,6 @@ function FactorySimulatorContent() {
   // the failure/re-enable handling on top of this state.
   const [optimizeState, setOptimizeState] = useState<OptimizeState>("idle");
   const scenarioKey = runKey.join(":");
-  const replay = replayByLayout.get(layout);
   const optimizationRequest = useRef(0);
   const proposalSource = useRef<{ layout: Layout; scenarioKey: string } | null>(null);
   const [optimizeResponse, setOptimizeResponse] = useState<OptimizeResponse | null>(null);
@@ -256,6 +254,11 @@ function FactorySimulatorContent() {
     takt_time: taktTime,
   };
 
+  const needsWorkforce = layout.stations.some(s => {
+    const recipes = Object.values(s.line_operations ?? {}).flat();
+    const tasks = recipes.length ? recipes : s.operations;
+    return tasks.length ? tasks.some(op => op.operators_required > 0) : s.operators_required > 0;
+  });
   const hasLayoutData = !!(layout.stations.length || layout.sources.length || layout.buffers.length ||
     layout.sinks.length || layout.operator_pools.length || layout.floor_plan);
   const stage = hasLayoutData ? selectedStage : "Setup";
@@ -304,6 +307,10 @@ function FactorySimulatorContent() {
 
   async function handleRunSimulation() {
     if (importing) return;
+    if (needsWorkforce && layout.applied_operator_count == null && layout.operator_pools.length === 0) {
+      setSimulationError("Set the available concurrent workforce before running this layout.");
+      return;
+    }
     if (!(simulationConfig.duration_seconds > simulationConfig.warmup_seconds)) {
       setSimulationError("Set a shift with more than five minutes of productive time.");
       return;
@@ -328,7 +335,7 @@ function FactorySimulatorContent() {
         {
           body: { layout, config: {
             ...simulationConfig,
-            ...(replay?.key === scenarioKey ? { seed: replay.seed } : {}),
+            ...(layout.replay_seed != null ? { seed: layout.replay_seed } : {}),
           } },
           // Long timeout so the first run after a Render free-tier cold start
           // (about 50 to 60 seconds to wake) does not abort as a false network error.
@@ -423,13 +430,14 @@ function FactorySimulatorContent() {
 
     try {
       const { apiRequest } = await import("../../../../lib/apiClient");
+      const seed = layout.replay_seed ?? simulationResult?.random_seed;
       const res = await apiRequest<OptimizeResponse>(
         "POST",
         "/operations-assistant/simulator/optimize",
         {
           body: { layout, constraints, config: {
             ...simulationConfig,
-            ...(simulationResult?.random_seed != null ? { seed: simulationResult.random_seed } : {}),
+            ...(seed != null ? { seed } : {}),
           } },
           // The backend has a 30-second solver budget plus two simulation screens.
           timeout: 60_000,
@@ -528,9 +536,10 @@ function FactorySimulatorContent() {
     const reviewedSeed = optimizeResponse.after_metrics.random_seed;
     const applied = applyOptimizeProposal(layout, proposed, action => {
       if (action.type === "APPLY_OPTIMIZATION" && reviewedSeed != null) {
-        replayByLayout.set(action.layout, { key: scenarioKey, seed: reviewedSeed });
+        dispatch({ ...action, layout: { ...action.layout, replay_seed: reviewedSeed } });
+      } else {
+        dispatch(action);
       }
-      dispatch(action);
     });
     if (!applied) {
       setOptimizeError(
@@ -650,11 +659,43 @@ function FactorySimulatorContent() {
               </select>
             </div>
 
-            {layout.applied_operator_count != null && (
+            {layout.time_study_staffing && (
               <p style={{ color: "#a8b8e8", fontSize: "0.73rem", margin: "8px 0 0" }}>
-                Simulated Workforce {layout.applied_operator_count} <HelpIcon text="Auto-Optimize applied this shared workforce total. Editing a drawn operator pool restores the total from the pools on the layout." />
+                {layout.time_study_staffing.operation_records} time-study records · {layout.time_study_staffing.observed_operator_ids.length} observed worker IDs.
+                {layout.time_study_staffing.crew_size_assumptions > 0 &&
+                  ` ${layout.time_study_staffing.crew_size_assumptions} rows without crew size assume one worker per task.`}
               </p>
             )}
+            {(needsWorkforce || layout.applied_operator_count != null || layout.operator_pools.length > 0) && (
+              <label style={{ display: "block", color: "#a8b8e8", fontSize: "0.73rem", margin: "8px 0" }}>
+                Available concurrent workforce <HelpIcon text="This value overrides the drawn pools. Clear the value to use the sum of the pools. Observed time-study IDs are separate from staffing." />
+                <input type="number" min={0} step={1} value={layout.applied_operator_count ?? ""}
+                  placeholder={layout.operator_pools.length ? String(layout.operator_pools.reduce((n, pool) => n + pool.count, 0)) : "Enter confirmed workforce"}
+                  onChange={e => {
+                    const raw = e.target.value;
+                    const count = Number(raw);
+                    if (raw === "" || (Number.isSafeInteger(count) && count >= 0)) {
+                      dispatch({ type: "SET_WORKFORCE", count: raw === "" ? null : count });
+                    }
+                  }}
+                  style={{ width: "100%", color: "#fff", background: "#1a2a3a", border: "1px solid #2d5a8e", borderRadius: 4 }} />
+              </label>
+            )}
+            <details style={{ color: "#a8b8e8", fontSize: "0.73rem", margin: "8px 0" }}>
+              <summary>Random seed and replay</summary>
+              <label style={{ display: "block", marginTop: "5px" }}>Replay seed
+                <input type="number" step={1} value={layout.replay_seed ?? ""} placeholder="Generate a new seed each run"
+                  onChange={e => {
+                    const value = e.target.value;
+                    const seed = Number(value);
+                    if (value === "" || Number.isSafeInteger(seed)) {
+                      dispatch({ type: "SET_REPLAY_SEED", seed: value === "" ? null : seed });
+                    }
+                  }}
+                  style={{ width: "100%", color: "#fff", background: "#1a2a3a", border: "1px solid #2d5a8e", borderRadius: 4 }} />
+              </label>
+              Applying an optimization saves its reviewed seed with the layout. Keep the same settings and seed to replay that run.
+            </details>
 
             {/* Calculated metrics */}
             <div style={{ marginTop: "10px", padding: "8px", background: "rgba(45, 90, 142, 0.15)", borderRadius: "6px", border: "1px solid rgba(45, 90, 142, 0.3)" }}>
@@ -774,7 +815,7 @@ function FactorySimulatorContent() {
               <RecommendationsList result={simulationResult} />
 
               <button type="button" onClick={() => setStage("Setup")} style={{ marginTop: "14px", width: "100%", padding: "9px", background: "#2d5a8e", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontWeight: 600, fontSize: "0.82rem" }}>
-                ← Modify Layout
+                Modify Layout
               </button>
             </div>
           )}

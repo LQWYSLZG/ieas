@@ -7,7 +7,7 @@ import { useState, useEffect } from "react";
 import { useLayout } from "../context/LayoutContext";
 import { HelpIcon } from "./HelpIcon";
 import { OperationsEditor } from "./OperationsEditor";
-import { effectiveCycleTime, totalOperatorsRequired } from "../utils/operations";
+import { effectiveCycleTime } from "../utils/operations";
 import type { CanvasElement, LineInfo, Station } from "../types";
 
 export interface PropertiesPanelProps {
@@ -436,11 +436,13 @@ export function PropertiesPanel({ selectedElementId }: PropertiesPanelProps) {
 
         {element.element_type === "station" && (
           <>
-            <StationLinesField
-              lines={lines}
-              lineIds={(element as Station).line_ids ?? []}
-              onToggle={toggleStationLine}
-            />
+            {Object.keys((element as Station).line_operations ?? {}).length === 0 && (
+              <StationLinesField
+                lines={lines}
+                lineIds={(element as Station).line_ids ?? []}
+                onToggle={toggleStationLine}
+              />
+            )}
 
             {/* Shared stations serve 2+ lines, so how they order work across
                 those lines matters. The schedule select is revealed only for a
@@ -472,15 +474,29 @@ export function PropertiesPanel({ selectedElementId }: PropertiesPanelProps) {
                 fields and show a read-only summary instead, otherwise it looks
                 like you must set operators in two places. Parallel Capacity and
                 the machine toggle always apply. */}
-            {(element as Station).operations && (element as Station).operations.length > 0 ? (
+            {Object.keys((element as Station).line_operations ?? {}).length > 0 ? (
+              <div style={fieldWrap}>
+                <strong>Line-specific operations</strong>
+                {Object.entries((element as Station).line_operations ?? {}).map(([id, recipe]) => (
+                  <details key={id} style={{ marginTop: 4 }}>
+                    <summary>{lines.find(line => line.id === id)?.name ?? id} {layout.lines?.find(line => line.id === id)?.product} · {recipe.reduce((seconds, op) => seconds + op.cycle_time, 0)} sec</summary>
+                    <ol style={{ margin: "4px 0", paddingLeft: "20px" }}>
+                      {recipe.map((op, index) => (
+                        <li key={index}>{op.name} · {op.cycle_time} sec · crew {op.operators_required}</li>
+                      ))}
+                    </ol>
+                  </details>
+                ))}
+              </div>
+            ) : (element as Station).operations && (element as Station).operations.length > 0 ? (
               <div style={{ ...fieldWrap, padding: "8px 10px", background: "rgba(45, 90, 142, 0.12)", borderRadius: "4px", border: "1px solid rgba(45, 90, 142, 0.3)" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.75rem", marginBottom: "3px" }}>
                   <span style={{ color: "#b0c8e0", display: "flex", alignItems: "center" }}>Cycle Time <HelpIcon text="Set by the operations below (sum of their cycle times). Edit the operations to change it." /></span>
                   <span style={{ color: "#fff", fontWeight: 600 }}>{effectiveCycleTime(element as Station).toFixed(0)}s</span>
                 </div>
                 <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.75rem" }}>
-                  <span style={{ color: "#b0c8e0", display: "flex", alignItems: "center" }}>Operators <HelpIcon text="Set by the operations below (sum of the operators each operation needs). Edit an operation's operators to change it." /></span>
-                  <span style={{ color: "#fff", fontWeight: 600 }}>{totalOperatorsRequired(element as Station)}</span>
+                  <span style={{ color: "#b0c8e0", display: "flex", alignItems: "center" }}>Operators <HelpIcon text="Largest simultaneous crew required by a task. Available workforce is set separately." /></span>
+                  <span style={{ color: "#fff", fontWeight: 600 }}>{Math.max(0, ...(element as Station).operations.map(op => op.operators_required))}</span>
                 </div>
                 <p style={{ fontSize: "0.66rem", color: "#8ba3c0", margin: "5px 0 0 0", lineHeight: 1.35 }}>
                   Driven by the operations below. Assign operators per operation there.
@@ -520,7 +536,7 @@ export function PropertiesPanel({ selectedElementId }: PropertiesPanelProps) {
                 machines); when operators do the work it is how many people can
                 work in parallel. Same underlying field either way. */}
             {formValues.has_machine === "no" ? (
-              <SimpleField label="Parallel Operators (units at once)" fieldKey="num_machines" type="number" helpText="How many units can be worked on at the same time by people (1 = one at a time)." min={1} value={fv("num_machines")} onChange={handleChange} onSave={handleSave} />
+              <SimpleField label="Manual processing slots" fieldKey="num_machines" type="number" helpText="Physical work positions, such as benches, that can hold one unit each. Workers come from the separate facility pool." min={1} value={fv("num_machines")} onChange={handleChange} onSave={handleSave} />
             ) : (
               <SimpleField label="Number of Machines" fieldKey="num_machines" type="number" helpText="How many parallel machines this station runs. More machines process more units at the same time." min={1} value={fv("num_machines")} onChange={handleChange} onSave={handleSave} />
             )}
@@ -535,7 +551,7 @@ export function PropertiesPanel({ selectedElementId }: PropertiesPanelProps) {
                   { label: "Sometimes", value: "85" },
                   { label: "Often", value: "70" },
                 ]}
-                helpText="Percentage of time machines are running vs broken down (100% = never breaks)"
+                helpText="Expected availability during active work and repair. The observed sample varies. 100% means no breakdowns."
                 value={fv("reliability")}
                 onChange={handleChange}
                 onSave={handleSave}
@@ -561,7 +577,7 @@ export function PropertiesPanel({ selectedElementId }: PropertiesPanelProps) {
                 onSave={handleSave}
               />
 
-              <SimpleField label="Setup Time (sec)" fieldKey="setup_time" type="number" helpText="Time needed to switch between different products or batches" min={0} value={fv("setup_time")} onChange={handleChange} onSave={handleSave} />
+              <SimpleField label="Initial Setup (sec)" fieldKey="setup_time" type="number" helpText="A one-time preparation delay when the station first begins work." min={0} value={fv("setup_time")} onChange={handleChange} onSave={handleSave} />
 
               <PresetField
                 label="Variability"
@@ -585,7 +601,7 @@ export function PropertiesPanel({ selectedElementId }: PropertiesPanelProps) {
               editor without unmounting it. The flat cycle_time / operators
               fields above remain as the fallback UI.
             */}
-            <OperationsEditor stationId={element.id} />
+            {Object.keys((element as Station).line_operations ?? {}).length === 0 && <OperationsEditor stationId={element.id} />}
 
             <LinesEditor
               lines={lines}
@@ -593,6 +609,10 @@ export function PropertiesPanel({ selectedElementId }: PropertiesPanelProps) {
               onSetTarget={(lineId, target) => dispatch({ type: "SET_LINE_TARGET", line_id: lineId, target_throughput: target })}
             />
           </>
+        )}
+
+        {element.element_type === "operator_pool" && layout.applied_operator_count != null && (
+          <p style={labelStyle}>Simulation uses the facility workforce of {layout.applied_operator_count}. Saving a new pool count clears that override.</p>
         )}
 
         {element.element_type === "buffer" && (

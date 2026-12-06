@@ -106,6 +106,10 @@ class OptimizeConstraints(BaseModel):
     # so there is no need to ask the user a global yes/no. A caller can still set
     # False to forbid adding machines.
     allow_add_machines: bool = True
+    manual_slot_limit: Optional[int] = Field(default=None, ge=1, le=999)
+    manual_slot_weight: float = Field(default=1.0, gt=0, le=1000, allow_inf_nan=False)
+    max_average_wip: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
+    max_average_lead_time: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
     # Stable operation key -> authorized destination IDs.
     operation_eligibility: dict[str, list[str]] = Field(default_factory=dict)
     # Station ID -> user-verified interchangeable equipment group.

@@ -99,7 +99,22 @@ export function parseLayout(json: string): Layout | { error: string } {
       operations = validated.operations;
     }
 
-    stations.push({ ...(station as unknown as Station), operations });
+    const recipes: Record<string, Operation[]> = Object.create(null);
+    if (station.line_operations != null) {
+      if (typeof station.line_operations !== 'object' || Array.isArray(station.line_operations)) {
+        return { error: `Station '${stationName}': line operations must be keyed by line ID` };
+      }
+      for (const [line, rawRecipe] of Object.entries(station.line_operations)) {
+        if (!Array.isArray(rawRecipe) || rawRecipe.length === 0) {
+          return { error: `Station '${stationName}': missing operations for line '${line}'` };
+        }
+        const validated = validateOperations(rawRecipe, stationName);
+        if ('error' in validated) return validated;
+        recipes[line] = validated.operations;
+      }
+    }
+    stations.push({ ...(station as unknown as Station), operations,
+      ...(station.line_operations != null ? { line_operations: recipes } : {}) });
   }
 
   const layout: Layout = {
@@ -113,6 +128,9 @@ export function parseLayout(json: string): Layout | { error: string } {
     connections: Array.isArray(obj.connections) ? (obj.connections as Layout['connections']) : [],
     ...(typeof obj.applied_operator_count === "number" && Number.isSafeInteger(obj.applied_operator_count) &&
       obj.applied_operator_count >= 0 ? { applied_operator_count: obj.applied_operator_count } : {}),
+    ...(typeof obj.replay_seed === "number" && Number.isSafeInteger(obj.replay_seed)
+      ? { replay_seed: obj.replay_seed } : {}),
+    ...(obj.time_study_staffing ? { time_study_staffing: obj.time_study_staffing as Layout["time_study_staffing"] } : {}),
     ...(Array.isArray(obj.lines) ? { lines: obj.lines as Layout["lines"] } : {}),
     floor_plan: obj.floor_plan as Layout['floor_plan'],
   };
@@ -192,6 +210,8 @@ function validateOperations(
 
     operations.push({
       name: op.name,
+      ...(Array.isArray(op.observed_operator_ids) && op.observed_operator_ids.every(id => typeof id === "string")
+        ? { observed_operator_ids: op.observed_operator_ids as string[] } : {}),
       cycle_time: op.cycle_time,
       min_ct: typeof op.min_ct === 'number' ? op.min_ct : undefined,
       max_ct: typeof op.max_ct === 'number' ? op.max_ct : undefined,

@@ -101,6 +101,20 @@ describe('layoutSerializer', () => {
       expect(result).toEqual({ ...validLayout, source_feed_mode: 'demand' });
     });
 
+    it('preserves the applied workforce, replay seed, recipe and edge tags in a saved layout', () => {
+      const recipe = [{ name: "Pack", cycle_time: 11, operators_required: 1, observed_operator_ids: ["OP1"] }];
+      const saved = {
+        ...validLayout,
+        source_feed_mode: "demand",
+        applied_operator_count: 4,
+        replay_seed: 12345,
+        connections: [makeConnection({ line_ids: ["a"] })],
+        stations: [makeStation({ line_ids: ["a"], line_operations: { a: recipe } }), validLayout.stations[1]],
+        lines: [{ id: "a", name: "Line A", product: "Widget" }],
+      } satisfies Layout;
+      expect(parseLayout(serializeLayout(saved))).toEqual(saved);
+    });
+
     it('preserves original source rates in earlier multi-line saves', () => {
       const saved = { ...validLayout, schema_version: 4, lines: [{ id: 'a', name: 'Line A' }] };
       const parsed = parseLayout(JSON.stringify(saved));

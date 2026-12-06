@@ -10,6 +10,7 @@
 export type ElementType = "source" | "station" | "buffer" | "sink" | "operator_pool";
 
 export interface LineInfo {
+  product?: string | null;
   id: string;
   name: string;
   target_throughput?: number | null;  // Line_Target units/hr; null => fall back to global target
@@ -18,6 +19,7 @@ export interface LineInfo {
 }
 
 export interface Operation {
+  observed_operator_ids?: string[];
   name: string;                 // 1-50 chars
   cycle_time: number;           // positive seconds
   min_ct?: number;              // fastest observed CT (variability)
@@ -55,7 +57,8 @@ export interface Station {
   scrap_rate: number;         // % of units scrapped
   setup_time: number;         // seconds for changeover
   variability: number;        // 0-1 cycle time variability
-  operations: Operation[];    // ordered operations; empty => flat cycle_time fallback
+  operations: Operation[];    // Ordered default recipe
+  line_operations?: Record<string, Operation[]>;
   split_mode?: SplitMode;     // routing when 2+ outgoing connections
   line_ids?: string[];        // lines this station serves; empty => auto, one => dedicated, many => shared
   shared_schedule?: "fcfs" | "round_robin" | "priority"; // how a shared station orders work across lines
@@ -100,6 +103,7 @@ export type CanvasElement = Source | Station | Buffer | Sink | OperatorPool;
 export type TransportMode = "none" | "conveyor" | "manual" | "agv";
 
 export interface Connection {
+  line_ids?: string[];
   id: string;
   source_id: string;
   target_id: string;
@@ -127,6 +131,12 @@ export interface Layout {
   sinks: Sink[];
   operator_pools: OperatorPool[];
   applied_operator_count?: number | null;
+  replay_seed?: number | null;
+  time_study_staffing?: {
+    operation_records: number;
+    observed_operator_ids: string[];
+    crew_size_assumptions: number;
+  } | null;
   source_feed_mode?: SourceFeedMode;
   connections: Connection[];
   lines?: LineInfo[];
@@ -236,6 +246,10 @@ export interface Recommendation {
 }
 
 export interface PerLineResult {
+  finished_units?: number;
+  scrapped_units?: number;
+  in_transit_wip?: number;
+  finished_by_sink?: Record<string, number>;
   line_id: string;
   line_name: string;
   is_single_line?: boolean;   // true when this is the only line (no-regression read)
@@ -275,6 +289,7 @@ export interface SimulationResult {
   lines?: PerLineResult[];
   simulation_duration: number;
   random_seed?: number | null;
+  in_transit_wip?: number;
   target_throughput: number | null;
   throughput_gap_pct: number | null;
 }
@@ -351,6 +366,8 @@ export type LayoutAction =
   | { type: "UPDATE_CONNECTION"; id: string; updates: Partial<Connection> }
   | { type: "DELETE_CONNECTION"; id: string }
   | { type: "SET_FLOOR_PLAN"; floorPlan: FloorPlan }
+  | { type: "SET_WORKFORCE"; count: number | null }
+  | { type: "SET_REPLAY_SEED"; seed: number | null }
   | { type: "SET_SOURCE_FEED_MODE"; mode: SourceFeedMode }
   | { type: "REMOVE_FLOOR_PLAN" }
   | { type: "LOAD_LAYOUT" | "APPLY_OPTIMIZATION"; layout: Layout }
@@ -390,6 +407,9 @@ export interface OptimizeConstraints {
   machine_cap: number;                          // 0..999
   per_station_machine_limit?: number | null;    // 0..999, optional
   allow_add_machines: boolean;
+  manual_slot_limit?: number | null;
+  max_average_wip?: number | null;
+  max_average_lead_time?: number | null;
   operation_eligibility?: Record<string, string[]>;
   machine_relocation_groups?: Record<string, string>;
   operator_weight: number;                      // 0..1000

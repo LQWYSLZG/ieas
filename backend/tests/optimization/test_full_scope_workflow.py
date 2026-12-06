@@ -106,6 +106,9 @@ def test_objective_actually_changes_the_staffing_machine_tradeoff(weights, expec
     with TestClient(app) as client:
         result = post(client,"optimize",layout, constraints={
             "operator_weight":weights[0], "machine_weight":weights[1],
+            # Require the fixture to downsize the starting four-worker pool.
+            # The weights then choose between the remaining allocations.
+            "operator_cap":3,
             "utilization_ceiling":0.95,
         })
         assert result["verification"] == "resource_search", result["message"]

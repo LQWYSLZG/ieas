@@ -87,7 +87,7 @@ function layoutReducer(state: LayoutState, action: LayoutAction): LayoutState {
           stations: layout.stations.map((s) => (s.id === id ? { ...s, ...updates } as any : s)),
           buffers: layout.buffers.map((b) => (b.id === id ? { ...b, ...updates } as any : b)),
           sinks: layout.sinks.map((s) => (s.id === id ? { ...s, ...updates } as any : s)),
-          applied_operator_count: "count" in updates && layout.operator_pools.some(p => p.id === id)
+          applied_operator_count: "count" in updates && layout.operator_pools.some(p => p.id === id && p.count !== updates.count)
             ? undefined : layout.applied_operator_count,
           operator_pools: layout.operator_pools.map((p) => (p.id === id ? { ...p, ...updates } as any : p)),
         },
@@ -295,6 +295,12 @@ function layoutReducer(state: LayoutState, action: LayoutAction): LayoutState {
 
     case "SET_FLOOR_PLAN":
       return { ...state, layout: { ...layout, floor_plan: action.floorPlan } };
+
+    case "SET_WORKFORCE":
+      return { ...state, layout: { ...layout, applied_operator_count: action.count } };
+
+    case "SET_REPLAY_SEED":
+      return { ...state, layout: { ...layout, replay_seed: action.seed } };
 
     case "SET_SOURCE_FEED_MODE":
       return { ...state, layout: { ...layout, source_feed_mode: action.mode } };

@@ -7,17 +7,31 @@ from tests.optimization.test_demand_expansion import settings
 from tests.optimization.test_full_scope_workflow import PREFIX, build, operation, post, source, station
 
 
-def test_demand_floor_releases_excess_capacity():
+def test_demand_floor_protects_against_an_overloaded_supply_queue():
     layout = build([station("prep", 2, ops=[operation("Fill", 44, 0)])],
                    [("feed", "prep"), ("prep", "done")], sources=[source(rate=120)], workers=1)
     with TestClient(app) as client:
         baseline = post(client, "run", layout, settings(600))
         assert baseline["throughput"] == 120
+
         result = post(client, "optimize", layout, settings(600), constraints={"utilization_ceiling": 1})
-        assert result["proposed_layout"], result["message"]
+        assert result["proposed_layout"]["stations"][0]["num_machines"] == 2
         replay = post(client, "run", result["proposed_layout"], settings(600))
-    assert result["proposed_layout"]["stations"][0]["num_machines"] == 1
-    assert replay["throughput"] == result["after_metrics"]["throughput"] == pytest.approx(81.8, abs=.2)
+        assert replay["throughput"] == baseline["throughput"]
+        assert replay["wip_total"] == baseline["wip_total"]
+        assert replay["avg_lead_time"] == baseline["avg_lead_time"]
+
+        # A one-machine cap is an explicit constraint. Under that constraint
+        # the result can trade excess output for compliance, with a warning.
+        limited = post(client, "optimize", layout, settings(600), constraints={
+            "per_station_machine_limit": 1, "utilization_ceiling": 1,
+        })
+        assert limited["proposed_layout"]["stations"][0]["num_machines"] == 1
+        capped_replay = post(client, "run", limited["proposed_layout"], settings(600))
+        assert 80 <= capped_replay["throughput"] < baseline["throughput"]
+        assert capped_replay["wip_total"] > baseline["wip_total"]
+        assert capped_replay["avg_lead_time"] > baseline["avg_lead_time"]
+        assert "higher WIP or longer lead time" in limited["message"]
 
 
 def test_scrap_full_denominator_and_no_heuristic_gain_claim():

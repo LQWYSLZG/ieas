@@ -285,7 +285,7 @@ function LineSection({
                     )}
                     {sm.station_name}
                     {sm.is_shared && (
-                      <span style={sharedBadgeStyle} title="This station runs the same operation recipe for every line it serves.">Shared</span>
+                      <span style={sharedBadgeStyle} title="This workstation shares its physical processing capacity across lines.">Shared</span>
                     )}
                   </span>
                   <span style={{ fontSize: "0.66rem", fontWeight: 700, padding: "1px 7px", borderRadius: "10px", background: `${diag.color}22`, color: diag.color, border: `1px solid ${diag.color}66` }}>
@@ -410,11 +410,11 @@ function LineSection({
           <summary style={subSectionTitle}>{"\u25B8 "}Labor</summary>
           <div style={cardStyle}>
             <div style={metricRow}>
-              <span style={labelStyle}>Operators on the line <HelpIcon text="Total workers staffed across all stations." /></span>
+              <span style={labelStyle}>Facility workforce <HelpIcon text="Concurrent workers available in the shared pool for the entire factory." /></span>
               <span style={valueStyle}>{scope.total_operators}</span>
             </div>
             <div style={metricRow}>
-              <span style={labelStyle}>Hands-on time <HelpIcon text="Average share of paid time operators spend actually working. Very high means they're maxed out; very low means they're often idle." /></span>
+              <span style={labelStyle}>Share of facility labor time <HelpIcon text="Working operator-seconds in this scope divided by available operator-seconds across the facility." /></span>
               <span style={{ ...valueStyle, color: scope.labor_utilization > 90 ? "#dc3545" : scope.labor_utilization < 40 ? "#ffc107" : "#28a745" }}>{scope.labor_utilization}%</span>
             </div>
             {/* Per-line labor: operators this line needs versus its share of
@@ -465,7 +465,7 @@ function LineSection({
                           <span style={{ color: "#dbe6f2" }}>
                             {s.station_name}
                             {s.is_shared && (
-                              <span style={sharedBadgeStyle} title="This station runs the same operation recipe for every line it serves.">Shared</span>
+                              <span style={sharedBadgeStyle} title="This workstation shares its physical processing capacity across lines.">Shared</span>
                             )}
                           </span>
                           {neverRan ? (
@@ -501,7 +501,7 @@ function LineSection({
             <span style={valueStyle}>{scope.avg_lead_time}s</span>
           </div>
           <div style={metricRow}>
-            <span style={labelStyle}>Work In Progress (measured) <HelpIcon text="Average number of units actually observed in the line at any time, in service plus queued plus held in buffers. Lower is leaner." /></span>
+            <span style={labelStyle}>Work In Progress (measured) <HelpIcon text="Average number of units actually observed in the line at any time, in service, queued, held in buffers or traveling between stations. Lower is leaner." /></span>
             <span style={valueStyle}>{scope.wip_total} units</span>
           </div>
           <div style={metricRow}>
@@ -676,7 +676,7 @@ function WholeFactoryRollup({ result }: { result: SimulationResult }) {
           <span style={valueStyle}>{result.avg_lead_time}s</span>
         </div>
         <div style={metricRow}>
-          <span style={labelStyle}>Work In Progress (measured) <HelpIcon text="Average units actually observed across the whole factory at any time, in service plus queued plus held in buffers." /></span>
+          <span style={labelStyle}>Work In Progress (measured) <HelpIcon text="Average units actually observed across the whole factory at any time, in service, queued, held in buffers or traveling between stations." /></span>
           <span style={valueStyle}>{result.wip_total} units</span>
         </div>
         <div style={metricRow}>
@@ -716,6 +716,12 @@ export function ResultsPanel({ result, targetThroughput, onViewRecommendations, 
   // multi-line chrome (no rollup, no shared-resources view). The aggregate is
   // the scope, and it keeps showing operators and transport exactly as before.
   const singleLine = lines.length <= 1;
+  const replayDetails = result.random_seed == null ? null : (
+    <p style={{ ...labelStyle, margin: "0 0 8px" }}>
+      Seed {result.random_seed}. Enter this seed in Setup to replay the same inputs.
+    </p>
+  );
+
 
   const fixButton = showFixButton ? (
     <button
@@ -723,7 +729,7 @@ export function ResultsPanel({ result, targetThroughput, onViewRecommendations, 
       onClick={onViewRecommendations}
       style={{ marginTop: "8px", width: "100%", padding: "9px", background: "#2d5a8e", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontWeight: 600, fontSize: "0.82rem" }}
     >
-      See Recommendations →
+      See Recommendations
     </button>
   ) : null;
 
@@ -731,6 +737,7 @@ export function ResultsPanel({ result, targetThroughput, onViewRecommendations, 
     const takt = result.line_balance.takt_time ?? null;
     return (
       <div>
+        {replayDetails}
         <LineSection
           scope={result}
           targetThroughput={targetThroughput}
@@ -748,12 +755,18 @@ export function ResultsPanel({ result, targetThroughput, onViewRecommendations, 
   // target/takt), then the shared-resources view and the whole-factory rollup.
   return (
     <div>
+      {replayDetails}
       {lines.map((line) => (
         <details key={line.line_id}>
           <summary style={{ ...sectionTitle, fontSize: "0.9rem", marginTop: "14px", paddingBottom: "4px" }}>
             {line.line_name}
           </summary>
           <div style={{ marginTop: "8px" }}>
+            {line.finished_units != null && (
+              <p style={labelStyle}>{line.finished_units} finished · {line.scrapped_units ?? 0} scrapped
+                {(line.in_transit_wip ?? 0) > 0 ? ` · ${line.in_transit_wip} units in transit on average` : ""}
+              </p>
+            )}
             <LineSection
               scope={{
                 throughput: line.throughput,
