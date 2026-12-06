@@ -347,3 +347,28 @@ describe("applyOptimize through the real LayoutContext reducer", () => {
     expect(result.current.layout).toEqual(original);
   });
 });
+
+describe("stable Line Balance assignments", () => {
+  it("rejects a stale, incomplete or duplicated assignment before writing any station", () => {
+    const { result } = renderHook(() => useLayout(), { wrapper });
+    const layout = makeCurrentLayout();
+    act(() => result.current.dispatch({ type: "LOAD_LAYOUT", layout }));
+    const prior = result.current.layout;
+    const assignment = Object.fromEntries(layout.stations.map(s => [s.id, s.operations.map((_, i) => `${s.id} ${i}`)]));
+    const [left, right] = layout.stations;
+    const first = assignment[left.id][0];
+    const second = assignment[right.id][0];
+    const move = { ...assignment, [right.id]: [first, ...assignment[right.id].slice(1)],
+      [left.id]: [second, ...assignment[left.id].slice(1)] };
+
+    for (const invalid of [{ ...move, ghost: [] }, { ...move, [right.id]: [second] }]) {
+      act(() => result.current.dispatch({ type: "APPLY_BALANCE", assignment: invalid, expectedLayout: prior }));
+      expect(result.current.layout).toBe(prior);
+    }
+    act(() => result.current.dispatch({ type: "APPLY_BALANCE", assignment: move, expectedLayout: { ...prior } }));
+    expect(result.current.layout).toBe(prior);
+    act(() => result.current.dispatch({ type: "APPLY_BALANCE", assignment: move, expectedLayout: prior }));
+    expect(result.current.layout.stations[0].operations[0]).toBe(right.operations[0]);
+    expect(result.current.layout.stations[1].operations[0]).toBe(left.operations[0]);
+  });
+});

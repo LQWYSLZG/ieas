@@ -590,7 +590,7 @@ export function scrapSetupSeries(stations: StationMetrics[]): ChartData {
  * effect.
  */
 export function recommendationGainSeries(recs: Recommendation[]): ChartData {
-  const clampPct = (n: number): number => {
+  const clampPct = (n: number | null | undefined): number => {
     // Treat an absent or non-finite gain as 0 so it never produces a broken
     // bar, then clamp into the 0.00..100.00 range.
     const value = typeof n === "number" && Number.isFinite(n) ? n : 0;

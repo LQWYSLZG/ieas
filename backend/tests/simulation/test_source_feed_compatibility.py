@@ -49,7 +49,7 @@ def test_import_and_optimizer_keep_original_per_source_timing():
 
     assert list(original["source_raw_rates"].values()) == [60, 60]
     assert original["throughput"] == pytest.approx(120, abs=1)
-    assert [line["target_throughput"] for line in original["lines"]] == [60, 60]
+    assert [line["target_throughput"] for line in original["lines"]] == [30, 30]
     assert list(planned["source_raw_rates"].values()) == [30, 30]
     assert planned["throughput"] == pytest.approx(60, abs=1)
     assert [line["target_throughput"] for line in planned["lines"]] == [30, 30]

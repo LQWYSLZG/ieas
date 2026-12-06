@@ -122,6 +122,7 @@ def optimization_settings(case, layout):
                    "machine_weight":3 if case in ("A","D") else 1,
                    "utilization_ceiling":0.85, "allow_add_machines":False}
     if case == "A":
+        constraints["operation_eligibility"] = {"fill 2": ["pack"]}
         constraints["locks"] = [lock for lock in locks if lock["operation"] != "fill 2"]
     return constraints
 

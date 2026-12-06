@@ -83,6 +83,49 @@ const reviewSubheadingStyle: React.CSSProperties = {
  * are supplied; neither is rendered by ComparisonView, which only reads
  * scenario.result for metrics and the layout context for station names.
  */
+function downloadReview(response: OptimizeResponse) {
+  const report = new Blob([JSON.stringify(response, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(report);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "factory-optimization-review.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function ScreenedMetrics({ before, after }: { before: SimulationResult; after: SimulationResult }) {
+  const oldStations = new Map(before.stations.map(s => [s.station_id, s]));
+  const oldLines = new Map((before.lines ?? []).map(line => [line.line_id, line]));
+  const delta = (a?: number, b?: number) => `${a ?? "—"} → ${b ?? "—"}`;
+  return (
+    <details style={reviewSubsectionStyle}>
+      <summary style={reviewSubheadingStyle}>Simulated WIP, queues, labor and station performance</summary>
+      <p>First paired run{after.random_seed != null ? ` (seed ${after.random_seed})` : ""}. Run Simulation after Apply to replay these conditions.</p>
+      <p>Factory WIP {delta(before.wip_total, after.wip_total)} units · Lead time {delta(before.avg_lead_time, after.avg_lead_time)}s · Labor utilization {delta(before.labor_utilization, after.labor_utilization)}% · Crew wait {delta(before.operators?.[0]?.avg_wait_time, after.operators?.[0]?.avg_wait_time)}s</p>
+      <table>
+        <thead><tr><th>Line</th><th>Good Units/Hr</th><th>WIP</th><th>Lead Time (s)</th></tr></thead>
+        <tbody>{(after.lines ?? []).map(line => (
+          <tr key={line.line_id}><td>{line.line_name} [{line.line_id}]</td>
+            <td>{delta(oldLines.get(line.line_id)?.throughput, line.throughput)}</td>
+            <td>{delta(oldLines.get(line.line_id)?.wip_total, line.wip_total)}</td>
+            <td>{delta(oldLines.get(line.line_id)?.avg_lead_time, line.avg_lead_time)}</td>
+          </tr>
+        ))}</tbody>
+      </table>
+      <table>
+        <thead><tr><th>Station</th><th>Utilization (%)</th><th>Blocked (%)</th><th>Average Queue</th></tr></thead>
+        <tbody>{after.stations.map(s => (
+          <tr key={s.station_id}><td>{s.station_name} [{s.station_id}]</td>
+            <td>{delta(oldStations.get(s.station_id)?.utilization, s.utilization)}</td>
+            <td>{delta(oldStations.get(s.station_id)?.blocked_pct, s.blocked_pct)}</td>
+            <td>{delta(oldStations.get(s.station_id)?.avg_queue_length, s.avg_queue_length)}</td>
+          </tr>
+        ))}</tbody>
+      </table>
+    </details>
+  );
+}
+
 function buildScenario(id: string, layout: Layout, result: SimulationResult): Scenario {
   return {
     id,
@@ -262,10 +305,10 @@ function ReviewBody({
         Proposed configuration
       </h3>
       <p style={{ margin: "0 0 12px 0", fontSize: "0.82rem", color: "#8ba3c0", lineHeight: 1.45 }}>
-        {response.verification === "resource_search" ? "Physical machines" : "MILP planned machines"}:{" "}
+        {response.verification === "serial_milp" ? "MILP planned physical machines" : "Physical machines"}:{" "}
         {currentLayout.stations.reduce((n, s) => n + (s.has_machine === false ? 0 : s.num_machines), 0)} to{" "}
         {proposedLayout.stations.reduce((n, s) => n + (s.has_machine === false ? 0 : s.num_machines), 0)}.
-        {" "}Shared workforce: {beforeMetrics.total_operators} to {afterMetrics.total_operators}.
+        {" "}Shared workforce: {beforeMetrics.total_operators} to {afterMetrics.total_operators}. Manual work slots are kept fixed.
         {" "}Throughput shown is one paired simulation estimate.
         {response.paired_runs ? ` Screened on ${response.paired_runs} paired runs.` : ""}
       </p>
@@ -275,6 +318,12 @@ function ReviewBody({
       {isTimeout && response.verification !== "resource_search" && (gapPct !== null ? <GapBanner gapPct={gapPct} /> : <p>Feasible plan at the time limit. Optimality gap unavailable.</p>)}
       {response.status === "optimal" ? <OptimalBanner /> : null}
       <DemandResults rows={response.demand_checks ?? []} />
+      {(afterMetrics.wip_total > beforeMetrics.wip_total || afterMetrics.avg_lead_time > beforeMetrics.avg_lead_time) && (
+        <p style={{ color: "#e8c35a", fontSize: "0.78rem" }}>
+          Review the queue trade-off before applying. Factory WIP {beforeMetrics.wip_total} → {afterMetrics.wip_total} units ·
+          Lead time {beforeMetrics.avg_lead_time}s → {afterMetrics.avg_lead_time}s.
+        </p>
+      )}
 
       <div style={reviewSubsectionStyle}>
         <div style={reviewSubheadingStyle}>
@@ -288,6 +337,10 @@ function ReviewBody({
         <ComparisonView scenarioA={beforeScenario} scenarioB={afterScenario} />
       </div>
 
+      <ScreenedMetrics before={beforeMetrics} after={afterMetrics} />
+      <button type="button" className="optimize-discard-button" onClick={() => downloadReview(response)}>
+        Download Optimization Review
+      </button>
       <ReviewActions onApply={onApply} onDiscard={onDiscard} />
     </div>
   );

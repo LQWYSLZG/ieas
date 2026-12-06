@@ -297,10 +297,19 @@ def _build_line_shares(
 
     # Round each bucket with the largest-remainder pass so per-line values sum
     # to the STATION's aggregate rounded bucket within the 1-point tolerance.
-    busy_r = _largest_remainder_round(busy_p, station.utilization)
-    blocked_r = _largest_remainder_round(blocked_p, station.blocked_pct)
-    starved_r = _largest_remainder_round(starved_p, station.starved_pct)
-    down_r = _largest_remainder_round(down_p, station.down_pct)
+    def distribute(raw_shares, reported_total):
+        raw_total = sum(raw_shares)
+        if not raw_total:
+            return [0.0] * len(raw_shares)
+        # The factory tracker clamps overlapping time buckets to station
+        # capacity. Preserve each line's measured share of the clamped bucket.
+        return _largest_remainder_round(
+            [share * reported_total / raw_total for share in raw_shares], reported_total)
+
+    busy_r = distribute(busy_p, station.utilization)
+    blocked_r = distribute(blocked_p, station.blocked_pct)
+    starved_r = distribute(starved_p, station.starved_pct)
+    down_r = distribute(down_p, station.down_pct)
     idle_r = _largest_remainder_round(idle_p, round(agg_idle, 1))
 
     shares: list[LineTimeShare] = []
@@ -455,11 +464,16 @@ def assemble_per_line_results(
             station_raw = station_line_raw.get(sid) if station_line_raw else None
             served_lines = served_lines_by_station.get(sid, [line])
             shares = _build_line_shares(base, served_lines, station_raw)
+            scrap_pct = base.scrap_pct
+            if is_shared and station_raw:
+                processed = station_raw["processed"].get(line.line_id, 0)
+                scrapped = station_raw.get("scrap_by_line", {}).get(line.line_id, 0)
+                scrap_pct = round(100 * scrapped / processed, 1) if processed else 0.0
             sm_copy = base.model_copy(update={
                 "is_shared": is_shared,
                 "line_ids": list(assignment.element_lines.get(sid, [])),
                 "line_shares": shares,
-                "scrap_pct": base.scrap_pct,
+                "scrap_pct": scrap_pct,
                 "setup_impact": base.setup_impact,
             })
             line_stations.append(sm_copy)

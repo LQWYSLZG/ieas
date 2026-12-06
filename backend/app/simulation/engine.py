@@ -109,7 +109,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
     # Explicit seeding only: default behavior remains non-deterministic.
     seed = getattr(config, "seed", None)
     if seed is None:
-        seed = SIMULATION_SEED
+        seed = SIMULATION_SEED if SIMULATION_SEED is not None else random.SystemRandom().getrandbits(32)
     rng = random.Random(seed)  # isolate each run; never mutate global random state
 
     duration = config.duration_seconds
@@ -204,9 +204,9 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
     # that requires operators can never run (throughput collapses to those units
     # that need no labor).
     operator_capacity = _resolve_operator_capacity(layout, config)
-    operator_pool: Optional[simpy.Resource] = None
+    operator_pool: Optional[simpy.Container] = None
     if operator_capacity > 0:
-        operator_pool = simpy.Resource(env, capacity=operator_capacity)
+        operator_pool = simpy.Container(env, capacity=operator_capacity, init=operator_capacity)
 
     # ─── Tracking ────────────────────────────────────────────────────
 
@@ -236,6 +236,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
             self.occupancy_time_integral = 0.0
             self._last_occupancy = 0
             self.scrapped = 0
+            self.scrapped_by_line = {}
             self.breakdown_time = 0.0
             self.operator_wait_time = 0.0
             # Per-operation sampled cycle-time accumulation keyed by operation
@@ -356,6 +357,12 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
     # "all" layout whose branches never reconverge, the FIRST branch to reach a
     # sink counts and its siblings are ignored (documented behavior).
     completed_unit_ids: set[int] = set()
+    rejected_branch_units: set[int] = set()
+    labor_requests = {}
+    labor_processing = {}
+    labor_wait_count = 0
+    peak_busy_operators = 0
+    busy_operators = 0
 
     # Initialize each station's free-clock to the post-warmup window start so
     # the first between-units gap is measured relative to when accounting begins.
@@ -433,6 +440,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
         shared pool before processing and release them afterwards, so operations
         wait when the pool is under-supplied.
         """
+        nonlocal labor_wait_count, peak_busy_operators, busy_operators
         need = operation.operators_required
         ct = sample_operation_ct(operation, station)
         # Per-operation measurement name: use the real operation name; for the
@@ -451,33 +459,38 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
             if env.now > warmup:
                 total_value_added_time[0] += ct
             return
-        elif operator_pool is None or need > operator_capacity:
-            # This operation can never assemble its crew. It waits without
-            # reserving workers that runnable operations on other lines need.
-            yield env.event()  # never fires
-            return  # unreachable, but keeps the generator well-formed
         else:
+            ticket = object()
             t_request = env.now
-            # Acquire N operator units via N sequential requests. Holding the
-            # request context managers open reserves all N units for the duration
-            # of processing, then releases them on exit.
-            requests = [operator_pool.request() for _ in range(need)]
-            try:
-                for req in requests:
-                    yield req
-                # Operator-acquisition wait is attributed to IDLE (Req 13.7);
-                # measured over the post-warmup window.
+            labor_requests[ticket] = (tracker, t_request, need)
+            if operator_pool is None or need > operator_capacity:
+                # An impossible crew never reserves part of the shared pool.
+                yield env.event()
+                return
+
+            # Reserve the whole crew atomically; partial reservations can
+            # otherwise starve other operations without producing any work.
+            yield operator_pool.get(need)
+            del labor_requests[ticket]
+            if env.now >= warmup:
+                labor_wait_count += 1
                 tracker.operator_wait_time += _post_warmup_span(t_request, env.now)
-                t_proc = env.now
-                yield env.timeout(ct)
-                span = _post_warmup_span(t_proc, env.now)
-                tracker.busy_time += span
-                tracker._add_line(tracker.busy_by_line, line_id, span)
-            finally:
-                for req in requests:
-                    operator_pool.release(req)
+            t_proc = env.now
+            labor_processing[ticket] = (tracker, t_proc, need)
+            busy_operators += need
+            if env.now >= warmup:
+                peak_busy_operators = max(peak_busy_operators, busy_operators)
+            yield env.timeout(ct)
+            span = _post_warmup_span(t_proc, env.now)
+            if span:
+                peak_busy_operators = max(peak_busy_operators, busy_operators)
+            busy_operators -= need
+            del labor_processing[ticket]
+            operator_pool.put(need)
+            tracker.busy_time += span
+            tracker._add_line(tracker.busy_by_line, line_id, span)
             tracker.record_operation_ct(op_record_name, ct)
-            tracker.work_content += ct * need
+            tracker.work_content += span * need
             tracker.total_cycle_time += ct
             if env.now > warmup:
                 total_value_added_time[0] += ct
@@ -585,6 +598,8 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
         station = station_map[station_id]
         tracker = station_trackers[station_id]
         resource = station_resources[station_id]
+        if unit["id"] in rejected_branch_units:
+            return
 
         # ─── MERGE join (parallel "all" branches reconverge here) ────
         # A station with 2+ incoming connections is a MERGE point. When several
@@ -627,6 +642,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
                 if entry["count"] > expect:
                     # Surplus late copy: already processed once; absorb it.
                     return
+                del state[uid]
                 # Winner: all expected branches arrived. Fall through to process
                 # this physical unit exactly once.
 
@@ -700,6 +716,10 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
                 upstream._add_line(upstream.blocked_by_line, unit.get("line_id"), span)
             tracker.update_queue(env.now, resource)
 
+            if unit["id"] in rejected_branch_units:
+                tracker.last_free_time = env.now
+                return
+
             # Check for breakdown. Repair time counts toward IDLE (Req 13.7).
             if is_station_broken(station):
                 repair_time = station.effective_cycle_time * 0.5
@@ -725,6 +745,12 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
             # Scrap check
             if station.scrap_rate > 0 and rng.random() * 100 < station.scrap_rate:
                 tracker.scrapped += 1
+                tracker._add_line(tracker.scrapped_by_line, unit.get("line_id"), 1)
+                if "_merge_expect" in unit:
+                    uid = unit["id"]
+                    rejected_branch_units.add(uid)
+                    for state in merge_join_state.values():
+                        state.pop(uid, None)
                 # Machine becomes free-and-empty now (scrapped unit discarded);
                 # reset the starvation clock so the next between-units gap is
                 # measured from here.
@@ -741,6 +767,9 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
             # accepted do we release the machine (``with`` block exit). Downstream
             # processing is decoupled (the buffer's consumer drains it), so we
             # never over-count downstream work as this station's occupancy.
+            if unit["id"] in rejected_branch_units:
+                tracker.last_free_time = env.now
+                return
             downstream_conns = outgoing.get(station_id, [])
 
             # ─── "all" fan-out (parallel work) ───────────────────────
@@ -877,7 +906,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
         # split→merge layouts only one copy ever reaches the sink anyway. Lead
         # time uses the ORIGINAL unit's shared ``entry_time``.
         uid = unit["id"]
-        if env.now > warmup and uid not in completed_unit_ids:
+        if env.now > warmup and uid not in completed_unit_ids and uid not in rejected_branch_units:
             completed_unit_ids.add(uid)
             completed_units[0] += 1
             lead_times.append(env.now - unit["entry_time"])
@@ -961,6 +990,12 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
         env.process(source_generator(env, source))
 
     env.run(until=duration)
+    pending_labor_requests = len(labor_requests)
+    for tracker, started, _ in labor_requests.values():
+        tracker.operator_wait_time += _post_warmup_span(started, duration)
+    for tracker, started, crew in labor_processing.values():
+        tracker.work_content += _post_warmup_span(started, duration) * crew
+    peak_busy_operators = max(peak_busy_operators, busy_operators)
 
     # ─── Calculate Results ───────────────────────────────────────────
     effective_duration = duration - warmup
@@ -991,11 +1026,10 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
     # measured line WIP so in-service units are counted.
     station_avg_occupancy: dict[str, float] = {}
 
-    # Line-level supply/demand, used to derive the per-station Overstaffed_Signal
-    # consistently with the pool/line signal computed below.
     _supplied_operators = operator_capacity
-    _total_required = sum(s.total_operators_required for s in layout.stations)
-    line_overstaffed = _supplied_operators > _total_required
+    _total_required = max((op.operators_required for s in layout.stations
+                           for op in (s.operations or [s])), default=0)
+    # Low observed use is not a station-level staffing recommendation.
 
     for station in layout.stations:
         tracker = station_trackers[station.id]
@@ -1075,18 +1109,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
 
         # ─── Per-station Overstaffed_Signal (Req 14.4) ───────────────
         # Kept consistent with the line-level signal: a manned station is
-        # flagged overstaffed when the line as a whole supplies more operators
-        # than it requires (supplied > required). Such a station carries real
-        # labor demand while the line holds surplus operators, so the excess
-        # labor is genuinely idle relative to the station's need. Stations whose
-        # operations are fully automated (0 operators required) are never
-        # flagged. When utilization is also low the surplus is even more
-        # pronounced, but low utilization is not required for the signal.
-        station_overstaffed = (
-            line_overstaffed
-            and station.total_operators_required > 0
-        )
-
+        # Staffing is diagnosed for the shared pool.
         # ─── Per-operation metrics (pure measurement) ────────────────
         # Operator requirements come from the layout station's matching
         # operation. Preserve the layout operation order when the station had
@@ -1127,7 +1150,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
         # scrap_pct is the station-level share of units lost to defects, read
         # from counters the tracker already keeps. Guard the 0/0 case to 0.0 so
         # a station that produced nothing reads a clean zero. No RNG draw.
-        denom = tracker.units_processed + tracker.scrapped
+        denom = tracker.units_processed
         scrap_pct = round(tracker.scrapped / denom * 100.0, 1) if denom > 0 else 0.0
         # setup_impact is the one-time setup as a ratio against the effective
         # cycle time already computed above, capped at 999.0. Guard so a station
@@ -1156,7 +1179,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
             idle_pct=round(idle_pct, 1),
             oee=round(oee, 1),
             is_bottleneck=False,
-            overstaffed=station_overstaffed,
+            overstaffed=False,
             operations=operation_metrics,
         ))
 
@@ -1203,7 +1226,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
     total_operators_required = _total_required
     supplied_operators = _supplied_operators
     labor_utilization = 0.0
-    if supplied_operators > 0:
+    if supplied_operators > 0 or total_operators_required > 0:
         work_content_seconds = sum(t.work_content for t in station_trackers.values())
         labor_supply_seconds = supplied_operators * effective_duration
         labor_utilization = (
@@ -1212,12 +1235,15 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
         )
         operator_metrics_list.append(OperatorMetrics(
             pool_id="line",
-            pool_name=f"Line Operators ({supplied_operators} supplied)",
+            pool_name=f"Shared Workforce ({supplied_operators} supplied)",
             utilization=round(labor_utilization, 1),
-            avg_wait_time=0.0,
+            avg_wait_time=round(sum(t.operator_wait_time for t in station_trackers.values())
+                                / max(1, labor_wait_count + pending_labor_requests), 2),
+            pending_requests=pending_labor_requests,
+            peak_busy=peak_busy_operators,
             supplied=supplied_operators,
             required=total_operators_required,
-            overstaffed=supplied_operators > total_operators_required,
+            overstaffed=False,
         ))
 
     # Transport metrics
@@ -1306,7 +1332,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
             "down": dict(tr.down_by_line),
             "processed": dict(tr.processed_by_line),
             "work_content": tr.work_content,
-            "scrapped": tr.scrapped,
+            "scrap_by_line": dict(tr.scrapped_by_line),
         }
 
     per_line_results = assemble_per_line_results(
@@ -1346,6 +1372,7 @@ def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float 
         recommendations=[],
         lines=per_line_results,
         simulation_duration=duration,
+        random_seed=seed,
         target_throughput=demand.facility or config.target_throughput,
         source_raw_rates=demand.raw_rates,
         nominal_serial_rate=nominal_serial_rate(layout),

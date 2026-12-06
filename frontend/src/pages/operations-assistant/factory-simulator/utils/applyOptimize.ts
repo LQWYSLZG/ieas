@@ -64,13 +64,56 @@ export function buildApplyActions(
   return actions;
 }
 
+/** Validate the entire line balance before constructing a new layout. */
+export function applyBalanceAssignment(layout: Layout, assignment: Record<string, string[]>): Layout | null {
+  if (Object.keys(assignment).length !== layout.stations.length) return null;
+  const available = new Map<string, Station["operations"][number]>(layout.stations.flatMap(s =>
+    s.operations.map((op, i) => [`${s.id} ${i}`, op] as const)
+  ));
+  let changed = false;
+  const stations = [];
+  for (const station of layout.stations) {
+    if (!Object.prototype.hasOwnProperty.call(assignment, station.id)) return null;
+    const keys = assignment[station.id];
+    if (!Array.isArray(keys) || (station.operations.length === 0) !== (keys.length === 0)) return null;
+    const operations = [];
+    for (const [index, key] of keys.entries()) {
+      const operation = available.get(key);
+      if (!operation) return null;
+      available.delete(key);
+      changed ||= key !== `${station.id} ${index}`;
+      operations.push(operation);
+    }
+    changed ||= operations.length !== station.operations.length;
+    stations.push({ ...station, operations });
+  }
+  return changed && available.size === 0 ? { ...layout, stations } : null;
+}
+
+function recipesMatch(current: Layout, proposed: Layout): boolean {
+  const currentById = new Map(current.stations.map(s => [s.id, s]));
+  if (currentById.size !== proposed.stations.length ||
+      new Set(proposed.stations.map(s => s.id)).size !== currentById.size) return false;
+  for (const station of proposed.stations) {
+    const old = currentById.get(station.id);
+    if (!old || (old.operations.length === 0) !== (station.operations.length === 0) ||
+        !Number.isSafeInteger(station.num_machines) || station.num_machines < 1) return false;
+  }
+  const tasks = (layout: Layout) => layout.stations.flatMap(s => s.operations.map(op =>
+    JSON.stringify([op.name, op.cycle_time, op.operators_required, op.min_ct ?? null, op.max_ct ?? null])
+  )).sort();
+  const prior = tasks(current);
+  const candidate = tasks(proposed);
+  return prior.length === candidate.length && prior.every((key, i) => key === candidate[i]);
+}
+
 /** Install station resource changes and the shared workforce in one reducer dispatch. */
 export function applyOptimizeProposal(
   currentLayout: Layout,
   proposedLayout: Layout | null | undefined,
   dispatch: (action: LayoutAction) => void,
 ): boolean {
-  if (!proposedLayout) return false;
+  if (!proposedLayout || !recipesMatch(currentLayout, proposedLayout)) return false;
 
   let actions: ApplyAction[];
   try {

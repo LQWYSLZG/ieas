@@ -178,7 +178,7 @@ export interface StationMetrics {
   is_shared?: boolean;        // serves 2+ lines (Shared_Workstation)
   line_ids?: string[];        // lines this station serves
   line_shares?: LineTimeShare[]; // per-line split of time and output (empty when single-line)
-  scrap_pct?: number;         // scrapped / (processed + scrapped) * 100, one decimal
+  scrap_pct?: number;         // scrapped / all processed units * 100, one decimal
   setup_impact?: number;      // setup_time / effective_cycle_time ratio, capped 999.0, one-time setup as modeled
 }
 
@@ -203,6 +203,8 @@ export interface OperatorMetrics {
   pool_name: string;
   utilization: number;
   avg_wait_time: number;
+  pending_requests?: number;
+  peak_busy?: number;
   supplied: number;
   required: number;
   overstaffed: boolean;
@@ -230,7 +232,7 @@ export interface Recommendation {
   severity: "high" | "medium" | "low";
   action: string;
   description: string;
-  estimated_throughput_gain_pct: number;
+  estimated_throughput_gain_pct?: number | null;
 }
 
 export interface PerLineResult {
@@ -272,6 +274,7 @@ export interface SimulationResult {
   recommendations: Recommendation[];
   lines?: PerLineResult[];
   simulation_duration: number;
+  random_seed?: number | null;
   target_throughput: number | null;
   throughput_gap_pct: number | null;
 }
@@ -296,6 +299,8 @@ export interface TimeStudyImportResult {
 
 export interface WorkstationBalance {
   workstation_name: string;
+  station_id: string;
+  operation_names: string[];
   effective_cycle_time: number;
   pct_of_takt: number;
   over_takt: boolean;
@@ -304,7 +309,8 @@ export interface WorkstationBalance {
 export interface LineBalanceProposal {
   takt_time: number;
   workstations: WorkstationBalance[];
-  assignment: Record<string, string[]>;  // workstation_name -> ordered operation names
+  assignment: Record<string, string[]>;  // station ID -> stable operation keys
+  applicable: boolean;
   balance_efficiency: number;
   best_effort: boolean;                   // true when a fully balanced solution wasn't found
   message: string;
@@ -339,7 +345,7 @@ export type LayoutAction =
   | { type: "REORDER_OPERATION"; stationId: string; from: number; to: number }
   | { type: "REMOVE_OPERATION"; stationId: string; index: number }
   | { type: "MOVE_OPERATION"; fromStationId: string; toStationId: string; index: number }
-  | { type: "APPLY_BALANCE"; assignment: Record<string, string[]> }
+  | { type: "APPLY_BALANCE"; assignment: Record<string, string[]>; expectedLayout: Layout }
   | { type: "IMPORT_TIME_STUDY"; layout: Layout }
   | { type: "ADD_CONNECTION"; connection: Connection }
   | { type: "UPDATE_CONNECTION"; id: string; updates: Partial<Connection> }
@@ -383,7 +389,9 @@ export interface OptimizeConstraints {
   operator_cap: number;                         // 1..999
   machine_cap: number;                          // 0..999
   per_station_machine_limit?: number | null;    // 0..999, optional
-  allow_add_machines: boolean;                  // Machine_Toggle, default disabled
+  allow_add_machines: boolean;
+  operation_eligibility?: Record<string, string[]>;
+  machine_relocation_groups?: Record<string, string>;
   operator_weight: number;                      // 0..1000
   machine_weight: number;                       // 0..1000
   utilization_ceiling: number;                  // 0.50..1.00 healthy load ceiling
