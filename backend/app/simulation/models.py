@@ -71,8 +71,7 @@ class Source(FiniteInputModel):
     x: float
     y: float
     arrival_rate: float = Field(ge=0,
-        description="Units per hour arriving. 0 = Auto_Match_Arrival_Rate "
-                    "(match Target Throughput / line capacity at run time).")
+        description="Raw units per hour arriving. 0 = plan feed from good-output demand at run time.")
     batch_size: int = Field(ge=1, default=1, description="Units per arrival")
     variability: float = Field(ge=0, le=1, default=0.0, description="Arrival variability (0=constant, 1=high)")
     # Behavior when this element has 2+ outgoing connections (a split):
@@ -219,6 +218,7 @@ class Layout(BaseModel):
     buffers: list[Buffer] = []
     sinks: list[Sink] = []
     operator_pools: list[OperatorPool] = []
+    applied_operator_count: Optional[int] = Field(default=None, ge=0, description="Saved facility-wide concurrent workforce")
     connections: list[Connection] = []
     lines: list[LineInfo] = []
     floor_plan: Optional[FloorPlan] = None
@@ -280,6 +280,7 @@ class StationMetrics(BaseModel):
     """Per-station simulation metrics."""
     station_id: str
     station_name: str
+    parallel_slots: int = Field(default=1, ge=1)
     utilization: float = Field(ge=0, le=100, description="% time busy")
     avg_queue_length: float = Field(ge=0)
     max_queue_length: float = Field(ge=0)
@@ -408,6 +409,16 @@ class LineBalanceProposal(BaseModel):
     message: str = Field(default="", description="Explanation, especially for best-effort proposals")
 
 
+class DemandCheck(BaseModel):
+    """Good-unit service for a factory or line across the screening runs."""
+    scope: str
+    target_units_per_hour: float
+    current_units_per_hour: float
+    proposed_units_per_hour: Optional[float] = None
+    max_shortfall_units_per_hour: float
+    attainment: Literal["met", "within_sample_resolution", "shortfall"]
+
+
 class SimulationResult(BaseModel):
     """Complete simulation output."""
     # Summary
@@ -433,6 +444,8 @@ class SimulationResult(BaseModel):
     lines: list[PerLineResult] = []
 
     # Config echo
+    source_raw_rates: dict[str, float] = Field(default_factory=dict)
+    nominal_serial_rate: Optional[float] = None
     simulation_duration: float
     target_throughput: Optional[float] = None
     throughput_gap_pct: Optional[float] = None  # % below target

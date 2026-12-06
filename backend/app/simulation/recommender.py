@@ -16,6 +16,7 @@ whole-factory rollup, backward compatible) and ``generate_line_recommendations``
 (one line's scoped recommendations).
 """
 
+from .lines import nominal_serial_rate
 from .models import (
     Buffer,
     BufferMetrics,
@@ -117,7 +118,7 @@ def _diagnose(
     for sm in stations:
         station = station_map.get(sm.station_id)
         name = sm.station_name
-        ect = sm.effective_cycle_time
+        ect = sm.effective_cycle_time / (station.num_machines if station else sm.parallel_slots)
         util = sm.utilization
 
         over_takt_flagged = False
@@ -132,10 +133,10 @@ def _diagnose(
                 element_name=name,
                 problem="bottleneck",
                 severity="high",
-                action=f"Speed up '{name}' or add a second machine: it takes {ect:.0f}s "
-                       f"per unit but only {takt:.0f}s is allowed.",
-                description=f"'{name}' runs at {ect:.0f}s per unit against a {takt:.0f}s takt, "
-                            f"so it can't keep pace with demand and paces the whole line.",
+                action=f"Reduce work at '{name}' or test added capacity. Its nominal time per "
+                       f"unit across the current slots is {ect:.0f}s, versus a {takt:.0f}s takt.",
+                description=f"At the full line rate, '{name}' would take {ect:.0f}s per unit "
+                            f"across its current slots against a {takt:.0f}s takt.",
                 estimated_throughput_gain_pct=round(gain, 1),
             ))
 
@@ -308,26 +309,21 @@ def _diagnose(
                 estimated_throughput_gain_pct=round(min((op.required - op.supplied) * 8.0, 30.0), 1),
             ))
 
-    # Line ceiling below demand.
-    slowest = line_balance.slowest_station_cycle
-    if slowest > 0:
-        ceiling = 3600.0 / slowest
-        target = target_throughput
-        if target and ceiling < target * 0.98:
-            gap_pct = (target - ceiling) / target * 100.0 if target > 0 else 0.0
-            recommendations.append(Recommendation(
-                element_id="line_ceiling",
-                element_name="Line Ceiling",
-                problem="low_throughput",
-                severity="high",
-                action=f"The slowest station caps this line at ~{ceiling:.0f}/hr, below the "
-                       f"{target:.0f}/hr you need. Rebalancing alone won't be enough, so make the slowest "
-                       f"station faster or add one.",
-                description=f"With the slowest step at {slowest:.0f}s per unit, the line can't exceed "
-                            f"~{ceiling:.0f}/hr no matter how work is shuffled, short of the {target:.0f}/hr "
-                            f"target.",
-                estimated_throughput_gain_pct=round(min(gap_pct, 40.0), 1),
-            ))
+    # Only a mandatory serial route has a station-derived line-wide bound.
+    ceiling = nominal_serial_rate(layout)
+    if ceiling is not None and target_throughput and ceiling < target_throughput * 0.98:
+        gap_pct = (target_throughput - ceiling) / target_throughput * 100.0
+        recommendations.append(Recommendation(
+            element_id="line_ceiling",
+            element_name="Line Ceiling",
+            problem="low_throughput",
+            severity="high",
+            action=f"Current station work and slots cap nominal output at {ceiling:.0f}/hr, "
+                   f"below the {target_throughput:.0f}/hr target. Test task rebalancing or additional slots.",
+            description="This nominal bound assumes current task assignments and parallel slots. "
+                        "The simulation also accounts for labor, losses and flow.",
+            estimated_throughput_gain_pct=round(min(gap_pct, 40.0), 1),
+        ))
 
     # Existing WIP / buffer recommendations.
     for bm in buffers:

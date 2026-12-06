@@ -20,6 +20,7 @@ Later tasks (16.2-16.4) refine the time-accounting buckets and the labor /
 value-added metrics; this rework leaves clear seams for those.
 """
 
+from time import monotonic
 import simpy
 import random
 from typing import Optional
@@ -30,7 +31,8 @@ from .models import (
     Station, Source, Buffer, Connection, Operation,
 )
 from .validator import validate_layout
-from .lines import resolve_lines
+from .demand import DemandPlan, plan_demand
+from .lines import nominal_serial_rate, resolve_lines
 from .results import assemble_per_line_results
 
 
@@ -58,18 +60,38 @@ def _resolve_operator_capacity(layout: Layout, config: SimulationConfig) -> int:
 
     Order of precedence:
       1. ``config.operator_count`` when not None.
-      2. Sum of ``layout.operator_pools[*].count`` when any pools exist.
-      3. The layout's total operators required
+      2. Applied layout workforce, when present.
+      3. Sum of ``layout.operator_pools[*].count`` when any pools exist.
+      4. The layout's total operators required
          (sum over stations of ``station.total_operators_required``).
     """
     if config.operator_count is not None:
         return int(config.operator_count)
+    if layout.applied_operator_count is not None:
+        return layout.applied_operator_count
     if layout.operator_pools:
         return sum(p.count for p in layout.operator_pools)
     return sum(s.total_operators_required for s in layout.stations)
 
 
-def run_simulation(layout: Layout, config: SimulationConfig) -> SimulationResult:
+class SimulationBudgetExceeded(TimeoutError):
+    """An interactive optimization run exceeded its event or wall budget."""
+
+
+class _OptimizationEnvironment(simpy.Environment):
+    def __init__(self, deadline):
+        super().__init__()
+        self.deadline = deadline
+        self.events = 0
+
+    def step(self):
+        self.events += 1
+        if self.events % 512 == 0 and (self.events >= 400_000 or monotonic() >= self.deadline):
+            raise SimulationBudgetExceeded("Simulation screening exceeded its interactive budget.")
+        super().step()
+
+
+def run_simulation(layout: Layout, config: SimulationConfig, *, deadline: float | None = None, demand: DemandPlan | None = None) -> SimulationResult:
     """Run a discrete event simulation on the factory floor layout."""
     errors = validate_layout(layout)
     if errors:
@@ -81,6 +103,7 @@ def run_simulation(layout: Layout, config: SimulationConfig) -> SimulationResult
     # truth the results assembly consumes to build the per-line breakdown. This
     # does not touch any aggregate computation below.
     line_assignment = resolve_lines(layout)
+    demand = demand if demand is not None else plan_demand(layout, config, line_assignment)
 
     # ─── Optional reproducibility seam ───────────────────────────────
     # Explicit seeding only: default behavior remains non-deterministic.
@@ -115,7 +138,7 @@ def run_simulation(layout: Layout, config: SimulationConfig) -> SimulationResult
             incoming[conn.target_id].append(conn)
 
     # SimPy environment
-    env = simpy.Environment()
+    env = simpy.Environment() if deadline is None else _OptimizationEnvironment(deadline)
 
     # ─── Resources ───────────────────────────────────────────────────
 
@@ -892,17 +915,12 @@ def run_simulation(layout: Layout, config: SimulationConfig) -> SimulationResult
         # degenerate empty-assignment case where the source id is absent.
         src_lines = line_assignment.element_lines.get(source.id, [])
         line_id = src_lines[0] if src_lines else None
-        # Auto_Match_Arrival_Rate: an arrival_rate of 0 means "don't throttle at the
-        # source": match Target Throughput when supplied, else push at a high rate so
-        # the line self-throttles at its bottleneck (avoids a divide-by-zero and lets an
-        # auto-generated Source run without the user configuring throughput).
-        effective_rate = source.arrival_rate
-        if effective_rate <= 0:
-            if config.target_throughput and config.target_throughput > 0:
-                effective_rate = config.target_throughput
-            else:
-                effective_rate = 1e6
-        inter_arrival = 3600.0 / effective_rate
+        raw_rate = demand.raw_rates[source.id]
+        if raw_rate <= 0:
+            return
+        # Arrival Rate is raw units/hr. Batch Size controls how those units
+        # cluster, so dividing by batch_size gives arrival events per hour.
+        inter_arrival = 3600.0 * source.batch_size / raw_rate
 
         while True:
             if source.variability > 0:
@@ -1126,6 +1144,7 @@ def run_simulation(layout: Layout, config: SimulationConfig) -> SimulationResult
         station_metrics_list.append(StationMetrics(
             station_id=station.id,
             station_name=station.name,
+            parallel_slots=station.num_machines,
             scrap_pct=scrap_pct,
             setup_impact=setup_impact,
             utilization=round(utilization, 1),
@@ -1262,8 +1281,8 @@ def run_simulation(layout: Layout, config: SimulationConfig) -> SimulationResult
 
     # Throughput gap
     throughput_gap = None
-    if config.target_throughput and config.target_throughput > 0:
-        gap = ((config.target_throughput - throughput) / config.target_throughput) * 100
+    if demand.facility > 0:
+        gap = ((demand.facility - throughput) / demand.facility) * 100
         throughput_gap = round(max(0, gap), 1)
 
     # ─── Per-line breakdown (additive) ───────────────────────────────
@@ -1307,6 +1326,7 @@ def run_simulation(layout: Layout, config: SimulationConfig) -> SimulationResult
         labor_utilization=round(labor_utilization, 1),
         line_balance=line_balance,
         config=config,
+        demand_targets=demand.lines,
         station_line_raw=station_line_raw,
         completed_by_line=dict(completed_by_line),
         lead_times_by_line={k: list(v) for k, v in lead_times_by_line.items()},
@@ -1330,6 +1350,8 @@ def run_simulation(layout: Layout, config: SimulationConfig) -> SimulationResult
         recommendations=[],
         lines=per_line_results,
         simulation_duration=duration,
-        target_throughput=config.target_throughput,
+        target_throughput=demand.facility or config.target_throughput,
+        source_raw_rates=demand.raw_rates,
+        nominal_serial_rate=nominal_serial_rate(layout),
         throughput_gap_pct=throughput_gap,
     )

@@ -72,7 +72,7 @@ export function AutoOptimizeExpandedView({
         <div className="ao-expanded__setup">
           <h2 style={sectionHeadingStyle}>Auto-Optimize</h2>
           <p className="ao-expanded__intro">
-            Plan machine counts and task assignments for one automated serial line. Review the simulated output before applying changes.
+            Compare workforce and machine allocations using your factory simulation. Review the results before applying changes.
           </p>
 
           <button
@@ -87,7 +87,7 @@ export function AutoOptimizeExpandedView({
           {isRunning && (
             <div className="ao-expanded__status" role="status" aria-live="polite">
               <span aria-hidden="true" className="factory-simulator-optimize-spinner" />
-              Auto-Optimize is running. The solver has 30 seconds, followed by a simulation check.
+              Auto-Optimize is testing resource plans in the simulator.
             </div>
           )}
 
@@ -99,7 +99,9 @@ export function AutoOptimizeExpandedView({
 
           {showConstraints && (
             <div className="ao-expanded__form">
-              <ConstraintsForm layout={layout} onChange={onConstraintsChange} />
+              <fieldset disabled={isRunning} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+                <ConstraintsForm layout={layout} onChange={onConstraintsChange} />
+              </fieldset>
               <button
                 type="button"
                 className="ao-expanded__run"

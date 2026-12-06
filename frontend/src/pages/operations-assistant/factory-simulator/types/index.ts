@@ -31,7 +31,7 @@ export interface Source {
   element_type: "source";
   x: number;
   y: number;
-  arrival_rate: number;       // units per hour
+  arrival_rate: number;       // raw units per hour, zero for automatic feed
   batch_size: number;         // units per arrival (default 1)
   variability: number;        // 0-1 (0=constant, 1=high)
   split_mode?: SplitMode;     // routing when 2+ outgoing connections
@@ -124,6 +124,7 @@ export interface Layout {
   buffers: Buffer[];
   sinks: Sink[];
   operator_pools: OperatorPool[];
+  applied_operator_count?: number | null;
   connections: Connection[];
   lines?: LineInfo[];
   floor_plan?: FloorPlan;
@@ -156,6 +157,7 @@ export interface LineTimeShare {
 export interface StationMetrics {
   station_id: string;
   station_name: string;
+  parallel_slots?: number;
   utilization: number;
   avg_queue_length: number;
   max_queue_length: number;
@@ -252,6 +254,8 @@ export interface PerLineResult {
 
 export interface SimulationResult {
   throughput: number;
+  source_raw_rates?: Record<string, number>;
+  nominal_serial_rate?: number | null;
   avg_lead_time: number;
   wip_total: number;
   value_added_ratio: number;
@@ -339,7 +343,7 @@ export type LayoutAction =
   | { type: "DELETE_CONNECTION"; id: string }
   | { type: "SET_FLOOR_PLAN"; floorPlan: FloorPlan }
   | { type: "REMOVE_FLOOR_PLAN" }
-  | { type: "LOAD_LAYOUT"; layout: Layout }
+  | { type: "LOAD_LAYOUT" | "APPLY_OPTIMIZATION"; layout: Layout }
   | { type: "CLEAR" }
   | { type: "SAVE_SCENARIO"; result: SimulationResult }
   | { type: "DELETE_SCENARIO"; id: string }
@@ -383,7 +387,7 @@ export interface OptimizeConstraints {
 
 /** One plain-language difference between the current and proposed layout. */
 export interface ChangeListItem {
-  kind: "operation_move" | "operator_delta" | "machine_delta";
+  kind: "operation_move" | "operator_delta" | "machine_delta" | "slot_delta" | "sequence_change";
   station_id: string;
   station_name: string;
   operation_name?: string | null;      // for operation_move
@@ -410,6 +414,15 @@ export interface OptimizeRequest {
 }
 
 /** The Auto-Optimize response. */
+export interface DemandCheck {
+  scope: string;
+  target_units_per_hour: number;
+  current_units_per_hour: number;
+  proposed_units_per_hour: number | null;
+  max_shortfall_units_per_hour: number;
+  attainment: "met" | "within_sample_resolution" | "shortfall";
+}
+
 export interface OptimizeResponse {
   status: OptimizeStatus;
   proposed_layout?: Layout | null;
@@ -418,5 +431,8 @@ export interface OptimizeResponse {
   change_list: ChangeListItem[];
   optimality_gap_pct?: number | null;      // 0.00..100.00 for feasible_timeout
   binding_category?: "takt_capacity" | "operator_cap" | "machine_cap" | "locks" | null;
+  verification?: "serial_milp" | "resource_search" | null;
+  paired_runs?: number | null;
+  demand_checks?: DemandCheck[];
   message: string;
 }

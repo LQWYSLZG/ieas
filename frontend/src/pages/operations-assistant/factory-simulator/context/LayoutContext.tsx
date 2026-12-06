@@ -59,7 +59,7 @@ function layoutReducer(state: LayoutState, action: LayoutAction): LayoutState {
       return { ...state, layout: { ...layout, sinks: [...layout.sinks, action.sink] } };
 
     case "ADD_OPERATOR_POOL":
-      return { ...state, layout: { ...layout, operator_pools: [...layout.operator_pools, action.pool] } };
+      return { ...state, layout: { ...layout, applied_operator_count: undefined, operator_pools: [...layout.operator_pools, action.pool] } };
 
     case "MOVE_ELEMENT": {
       const { id, x, y } = action;
@@ -86,6 +86,8 @@ function layoutReducer(state: LayoutState, action: LayoutAction): LayoutState {
           stations: layout.stations.map((s) => (s.id === id ? { ...s, ...updates } as any : s)),
           buffers: layout.buffers.map((b) => (b.id === id ? { ...b, ...updates } as any : b)),
           sinks: layout.sinks.map((s) => (s.id === id ? { ...s, ...updates } as any : s)),
+          applied_operator_count: "count" in updates && layout.operator_pools.some(p => p.id === id)
+            ? undefined : layout.applied_operator_count,
           operator_pools: layout.operator_pools.map((p) => (p.id === id ? { ...p, ...updates } as any : p)),
         },
       };
@@ -130,6 +132,7 @@ function layoutReducer(state: LayoutState, action: LayoutAction): LayoutState {
           sources: layout.sources.filter((s) => s.id !== id),
           buffers: layout.buffers.filter((b) => b.id !== id),
           sinks: layout.sinks.filter((s) => s.id !== id),
+          applied_operator_count: layout.operator_pools.some(p => p.id === id) ? undefined : layout.applied_operator_count,
           operator_pools: layout.operator_pools.filter((p) => p.id !== id),
           // Cascade-delete connections referencing deleted element
           connections: layout.connections.filter(
@@ -335,6 +338,7 @@ function layoutReducer(state: LayoutState, action: LayoutAction): LayoutState {
     case "REMOVE_FLOOR_PLAN":
       return { ...state, layout: { ...layout, floor_plan: undefined } };
 
+    case "APPLY_OPTIMIZATION":
     case "LOAD_LAYOUT":
       return { ...state, layout: action.layout };
 

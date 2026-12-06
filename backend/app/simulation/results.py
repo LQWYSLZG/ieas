@@ -32,7 +32,7 @@ from .models import (
 )
 from .lines import (
     LineAssignment, ResolvedLine,
-    line_effective_target, line_effective_takt, line_throughput_gap,
+    line_effective_target, line_throughput_gap,
 )
 
 
@@ -332,6 +332,7 @@ def assemble_per_line_results(
     labor_utilization: float,
     line_balance: LineBalanceMetrics,
     config: SimulationConfig,
+    demand_targets: Optional[dict[str, float]] = None,
     station_line_raw: Optional[dict] = None,
     completed_by_line: Optional[dict] = None,
     lead_times_by_line: Optional[dict] = None,
@@ -477,8 +478,10 @@ def assemble_per_line_results(
                 line_buffers.append(bm)
 
         # ─── Per-line target / takt / gap (task 4 helpers) ───────────
-        effective_target = line_effective_target(line, global_target)
-        effective_takt = line_effective_takt(line, global_target)
+        effective_target = (line_effective_target(line, global_target) if demand_targets is None
+                            else demand_targets.get(line.line_id) or None)
+        effective_takt = (line.takt_time if line.takt_time is not None else
+                          3600 / effective_target if effective_target else None)
 
         # ─── Per-line summary scalars ────────────────────────────────
         if is_single_line:

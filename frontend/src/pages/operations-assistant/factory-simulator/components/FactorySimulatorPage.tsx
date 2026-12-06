@@ -26,7 +26,7 @@ import { HelpIcon } from "./HelpIcon";
 import { ExpandedViewModal } from "./ExpandedViewModal";
 import { ResultsExpandedView } from "./ResultsExpandedView";
 import { RecommendationsList } from "./RecommendationsList";
-import { collectOperations, defaultPrecedence } from "./ConstraintsForm";
+import { collectOperations, defaultPrecedence, usesSerialPrecedence } from "./ConstraintsForm";
 import { AutoOptimizeExpandedView } from "./AutoOptimizeExpandedView";
 import type { Layout, OptimizeConstraints, OptimizeResponse, SimulationResult } from "../types";
 import { applyOptimizeProposal } from "../utils/applyOptimize";
@@ -51,7 +51,8 @@ type OptimizeState = "idle" | "running" | "review" | "error";
  */
 export function checkRequiredInputs(layout: Layout, taktTime: number): string[] {
   const missing: string[] = [];
-  if (!(taktTime > 0)) {
+  if (!(taktTime > 0) && !layout.sources.some(s => s.arrival_rate > 0) &&
+      !layout.lines?.some(line => (line.takt_time ?? 0) > 0 || (line.target_throughput ?? 0) > 0)) {
     missing.push("Takt Time");
   }
   const hasOperation = layout.stations.some(
@@ -98,7 +99,7 @@ export function optimizeErrorMessage(err: unknown): string {
       err.isNetworkError &&
       /timed out|timeout/i.test(err.message);
     if (timedOut) {
-      return "The Auto-Optimize run did not complete in time (30 seconds). Your layout is unchanged. Please try again.";
+      return "The Auto-Optimize run did not complete in time (60 seconds). Your layout is unchanged. Please try again.";
     }
 
     // A real network failure (not the timeout abort): no response arrived.
@@ -152,7 +153,7 @@ export function defaultOptimizeConstraints(layout: Layout): OptimizeConstraints 
     return [{ operation: `${s.id} 0`, station_id: s.id }];
   });
   return {
-    precedence: defaultPrecedence(collectOperations(layout)),
+    precedence: defaultPrecedence(collectOperations(layout), usesSerialPrecedence(layout)),
     locks,
     operator_cap: 0,
     machine_cap: 0,
@@ -199,7 +200,9 @@ function FactorySimulatorContent() {
   // 1.2). Task 13.2 adds the in-progress indicator, the 30s timeout message, and
   // the failure/re-enable handling on top of this state.
   const [optimizeState, setOptimizeState] = useState<OptimizeState>("idle");
-  const proposalSource = useRef<Layout | null>(null);
+  const scenarioKey = runKey.join(":");
+  const optimizationRequest = useRef(0);
+  const proposalSource = useRef<{ layout: Layout; scenarioKey: string } | null>(null);
   const [optimizeResponse, setOptimizeResponse] = useState<OptimizeResponse | null>(null);
   const [optimizeError, setOptimizeError] = useState<string | null>(null);
   const [optimizeConstraints, setOptimizeConstraints] = useToolSetting<OptimizeConstraints | null>("optimization-constraints", null, layout);
@@ -231,9 +234,24 @@ function FactorySimulatorContent() {
 
   // Calculated values
   const netSecondsPerDay = shiftsPerDay * ((hoursPerShift * 3600) - (breakMinutes * 60));
-  const taktTime = netSecondsPerDay > 0 && dailyDemand > 0 ? netSecondsPerDay / dailyDemand : 60;
-  const targetThroughput = taktTime > 0 ? 3600 / taktTime : 60;
+  const taktTime = netSecondsPerDay > 0 && dailyDemand > 0 ? netSecondsPerDay / dailyDemand : 0;
+  const targetThroughput = taktTime > 0 ? 3600 / taktTime : 0;
   const shiftDuration = hoursPerShift - (breakMinutes / 60);
+
+  useEffect(() => {
+    optimizationRequest.current += 1;
+    proposalSource.current = null;
+    setOptimizeResponse(null);
+    setOptimizeError(null);
+    setOptimizeState("idle");
+  }, [layout, scenarioKey]);
+
+  const simulationConfig = {
+    duration_seconds: shiftDuration * 3600,
+    warmup_seconds: 300,
+    target_throughput: targetThroughput,
+    takt_time: taktTime,
+  };
 
   const hasLayoutData = !!(layout.stations.length || layout.sources.length || layout.buffers.length ||
     layout.sinks.length || layout.operator_pools.length || layout.floor_plan);
@@ -283,6 +301,10 @@ function FactorySimulatorContent() {
 
   async function handleRunSimulation() {
     if (importing) return;
+    if (!(simulationConfig.duration_seconds > simulationConfig.warmup_seconds)) {
+      setSimulationError("Set a shift with more than five minutes of productive time.");
+      return;
+    }
     setIsSimulating(true);
     setSimulationError(null);
     setIsWakingServer(false);
@@ -301,23 +323,7 @@ function FactorySimulatorContent() {
         "POST",
         "/operations-assistant/simulator/run",
         {
-          body: {
-            layout: {
-              ...layout,
-              sources: layout.sources.map((s) => ({
-                ...s,
-                // arrival_rate 0 = auto-match Target Throughput.
-                // A positive value is a manual override set in Advanced.
-                arrival_rate: s.arrival_rate > 0 ? s.arrival_rate : targetThroughput,
-              })),
-            },
-            config: {
-              duration_seconds: shiftDuration * 3600,
-              warmup_seconds: 300,
-              target_throughput: targetThroughput,
-              takt_time: taktTime,
-            },
-          },
+          body: { layout, config: simulationConfig },
           // Long timeout so the first run after a Render free-tier cold start
           // (about 50 to 60 seconds to wake) does not abort as a false network error.
           timeout: 90_000,
@@ -407,6 +413,7 @@ function FactorySimulatorContent() {
     setOptimizeError(null);
     setOptimizeResponse(null);
     setOptimizeState("running");
+    const request = ++optimizationRequest.current;
 
     try {
       const { apiRequest } = await import("../../../../lib/apiClient");
@@ -414,25 +421,13 @@ function FactorySimulatorContent() {
         "POST",
         "/operations-assistant/simulator/optimize",
         {
-          // The OptimizeRequest body: the current layout, the constraints from
-          // the ConstraintsForm, and the same config handleRunSimulation builds
-          // (duration, warmup, target throughput, takt). Sources are left as-is;
-          // the backend resolves arrival defaults.
-          body: {
-            layout,
-            constraints,
-            config: {
-              duration_seconds: shiftDuration * 3600,
-              warmup_seconds: 300,
-              target_throughput: targetThroughput,
-              takt_time: taktTime,
-            },
-          },
+          body: { layout, constraints, config: simulationConfig },
           // The backend has a 30-second solver budget plus two simulation screens.
           timeout: 60_000,
         }
       );
-      proposalSource.current = layout;
+      if (!mounted.current || request !== optimizationRequest.current) return;
+      proposalSource.current = { layout, scenarioKey };
       setOptimizeResponse(res);
       setOptimizeState("review");
     } catch (err: unknown) {
@@ -444,6 +439,7 @@ function FactorySimulatorContent() {
       // action (both are keyed on optimizeState === "running") so the user can
       // retry. No layout dispatch happens here, so the Current_Layout is left
       // unchanged on either outcome (Req 1.4, 1.6, 1.7).
+      if (!mounted.current || request !== optimizationRequest.current) return;
       setOptimizeError(optimizeErrorMessage(err));
       setOptimizeState("error");
     }
@@ -515,7 +511,7 @@ function FactorySimulatorContent() {
    */
   function handleApplyOptimize() {
     const reviewable = optimizeResponse?.status === "optimal" || optimizeResponse?.status === "feasible_timeout";
-    if (!reviewable || !optimizeResponse.before_metrics || !optimizeResponse.after_metrics || proposalSource.current !== layout) {
+    if (!reviewable || !optimizeResponse.before_metrics || !optimizeResponse.after_metrics || proposalSource.current?.layout !== layout || proposalSource.current.scenarioKey !== scenarioKey) {
       setOptimizeError("Run Auto-Optimize again to review a verified proposal for this layout.");
       return;
     }
@@ -682,7 +678,7 @@ function FactorySimulatorContent() {
             <p style={{ color: "#ff6b7a", fontSize: "0.75rem", margin: "0 0 10px 0", lineHeight: 1.3 }}>{simulationError}</p>
           )}
           {stage === "Setup" && (
-            <PropertiesPanel selectedElementId={selectedElementId} autoArrivalRate={Math.round(targetThroughput)} />
+            <PropertiesPanel selectedElementId={selectedElementId} />
           )}
 
           {stage === "Simulate" && simulationResult && (
@@ -789,7 +785,12 @@ function FactorySimulatorContent() {
               optimizeError={optimizeError}
               showConstraints={showConstraints}
               onToggleConstraints={() => setShowConstraints((open) => !open)}
-              onConstraintsChange={setOptimizeConstraints}
+              onConstraintsChange={next => {
+                setOptimizeConstraints(next);
+                setOptimizeResponse(null);
+                setOptimizeError(null);
+                setOptimizeState("idle");
+              }}
               onRun={() => handleOptimize(optimizeConstraints ?? defaultOptimizeConstraints(layout))}
               onApply={handleApplyOptimize}
               onDiscard={handleDiscardOptimize}

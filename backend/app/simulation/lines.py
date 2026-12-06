@@ -274,6 +274,25 @@ def resolve_lines(layout: Layout) -> LineAssignment:
         shared=shared,
     )
 
+def nominal_serial_rate(layout: Layout) -> float | None:
+    """Nominal slot throughput on a single mandatory path, before losses."""
+    if len(layout.sources) != 1 or len(layout.sinks) != 1 or len(layout.lines) > 1 or not layout.stations:
+        return None
+    expected = {node.id for node in [*layout.sources, *layout.stations, *layout.buffers, *layout.sinks]}
+    links = {edge.source_id: edge.target_id for edge in layout.connections}
+    if len(links) != len(layout.connections):
+        return None
+    visited = set()
+    node = layout.sources[0].id
+    while node not in visited and node in links:
+        visited.add(node)
+        node = links[node]
+    if node != layout.sinks[0].id or node in visited or visited | {node} != expected:
+        return None
+    rates = [3600 * s.num_machines / s.effective_cycle_time for s in layout.stations if s.effective_cycle_time > 0]
+    return min(rates) if len(rates) == len(layout.stations) else None
+
+
 # ── Per-line target, takt, and throughput gap helpers ───────────────────────
 # These are pure functions used by the results assembly to judge a line against
 # its own demand. A line may carry its own target_throughput and takt_time

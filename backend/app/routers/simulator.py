@@ -9,6 +9,7 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from app.simulation.models import (
+    DemandCheck,
     Layout,
     LineBalanceProposal,
     SimulationConfig,
@@ -120,7 +121,7 @@ class ChangeListItem(BaseModel):
     this model with no remapping (Req 7.1 to 7.4).
     """
 
-    kind: Literal["operation_move", "operator_delta", "machine_delta"]
+    kind: Literal["operation_move", "operator_delta", "machine_delta", "slot_delta", "sequence_change"]
     station_id: str
     station_name: str
     operation_name: Optional[str] = None  # for operation_move
@@ -169,6 +170,9 @@ class OptimizeResponse(BaseModel):
         Literal["takt_capacity", "operator_cap", "machine_cap", "locks"]
     ] = None
     message: str = ""
+    verification: Optional[Literal["serial_milp", "resource_search"]] = None
+    paired_runs: Optional[int] = None
+    demand_checks: list[DemandCheck] = Field(default_factory=list)
 
 
 @router.post("/run", response_model=SimulationResult)
@@ -196,7 +200,7 @@ async def simulate_run(request: SimulationRunRequest):
 
 
 @router.post("/optimize", response_model=OptimizeResponse)
-async def optimize(request: OptimizeRequest):
+def optimize(request: OptimizeRequest):
     """Run the Auto-Optimize pipeline on the provided layout and constraints.
 
     Mirrors simulate_run exactly: validate the layout first and return a 422 on a
@@ -247,6 +251,9 @@ async def optimize(request: OptimizeRequest):
         optimality_gap_pct=result.optimality_gap_pct,
         binding_category=result.binding_category,
         message=result.message,
+        verification=result.verification,
+        paired_runs=result.paired_runs,
+        demand_checks=result.demand_checks,
     )
 
 

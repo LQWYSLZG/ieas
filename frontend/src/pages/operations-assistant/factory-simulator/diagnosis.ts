@@ -25,11 +25,12 @@ export type StationProblem = {
  */
 export function diagnoseStation(sm: StationMetrics, taktTime: number | null): StationProblem {
   // Over takt: the station simply can't keep pace with demand, the real bottleneck.
-  if (taktTime && sm.effective_cycle_time > taktTime + 0.5) {
+  const secondsPerUnit = sm.effective_cycle_time / (sm.parallel_slots ?? 1);
+  if (taktTime && secondsPerUnit > taktTime + 0.5) {
     return {
       tag: "Over takt",
       color: "#dc3545",
-      explain: `Takes ${sm.effective_cycle_time.toFixed(0)}s per unit but only ${taktTime.toFixed(0)}s is allowed. This station sets the pace of the whole line.`,
+      explain: `Takes ${secondsPerUnit.toFixed(0)}s per unit across its slots. The demand pace allows ${taktTime.toFixed(0)}s.`,
     };
   }
   if (sm.down_pct >= 10) {
@@ -79,7 +80,8 @@ export function diagnoseStation(sm: StationMetrics, taktTime: number | null): St
  * understands the mark instead of just seeing it.
  */
 export function bottleneckReason(sm: StationMetrics, taktTime: number | null): string {
-  if (taktTime && sm.effective_cycle_time > taktTime + 0.5) {
+  const secondsPerUnit = sm.effective_cycle_time / (sm.parallel_slots ?? 1);
+  if (taktTime && secondsPerUnit > taktTime + 0.5) {
     return `It is the slowest step on the line: ${sm.effective_cycle_time.toFixed(0)}s per unit against a ${taktTime.toFixed(0)}s target, so it sets the pace everything else waits on.`;
   }
   if (sm.down_pct >= 10) {

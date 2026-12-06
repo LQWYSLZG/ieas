@@ -64,8 +64,8 @@ def test_real_route_balances_conserves_and_preserves_review_only():
     assert [[o["name"] for o in s["operations"]] for s in proposal["stations"]] == [
         ["Dose", "Fill"], ["Seal", "Pack"]]
     assert ops(proposal) == ops(frozen)
-    assert all(c["kind"] != "operator_delta" for c in response["change_list"])
-    for key in frozen.keys() - {"stations"}:
+    assert [c["delta"] for c in response["change_list"] if c["kind"] == "operator_delta"] == [-4]
+    for key in frozen.keys() - {"stations", "applied_operator_count"}:
         assert proposal[key] == frozen[key]
     for current, candidate in zip(frozen["stations"], proposal["stations"]):
         assert current.keys() == candidate.keys()
@@ -77,7 +77,6 @@ def test_real_route_balances_conserves_and_preserves_review_only():
 @pytest.mark.parametrize(("change", "status"), [
     ({"machine_cap": 1}, "infeasible"),
     ({"per_station_machine_limit": 0}, "infeasible"),
-    ({"operator_cap": 3}, "infeasible"),
     ({"locks": [{"operation": "fill 2", "station_id": "outside"}]}, "validation_failed"),
     ({"locks": [{"operation": "fill 2", "station_id": s} for s in ["fill", "pack"]]}, "validation_failed"),
     ({"precedence": [{"before": "no such task", "after": "pack 0"}]}, "validation_failed"),
@@ -102,7 +101,7 @@ def test_topological_order_for_tasks_remaining_on_same_station():
 
 
 @pytest.mark.parametrize("case", ["branch", "manual", "hybrid", "flat", "shared"])
-def test_unsupported_layout_still_simulates(case):
+def test_general_layout_still_simulates_and_can_optimize(case):
     layout = sample("branch" if case == "branch" else "serial")
     if case == "manual":
         layout["stations"][0]["has_machine"] = False
@@ -118,9 +117,9 @@ def test_unsupported_layout_still_simulates(case):
         layout["stations"][0]["line_ids"] = ["L1", "L2"]
     assert post(request(layout), "validate")["valid"]
     assert post(request(layout), "run")["throughput"] > 0
-    result = post(request(layout))
-    assert result["status"] == "validation_failed" and result["message"]
-    assert result["proposed_layout"] is None
+    result = post(request(layout, precedence=[], operator_cap=3))
+    assert result["status"] == "feasible_timeout" and result["verification"] == "resource_search"
+    assert result["proposed_layout"]["applied_operator_count"] <= 3
 
 
 def test_labor_pool_resolution_and_upper_limits():
@@ -151,7 +150,9 @@ def test_reject_partial_incumbent_before_proposing(monkeypatch):
 
 def test_timed_out_without_incumbent_has_no_proposal(monkeypatch):
     monkeypatch.setattr(study_solver, "solve", lambda *a, **k: {"status": "no_feasible_timeout"})
-    result = post(request())
+    payload = request()
+    payload["config"]["operator_count"] = 0
+    result = post(payload)
     assert result["status"] == "no_feasible_timeout" and result["proposed_layout"] is None
 
 
@@ -161,6 +162,6 @@ def test_verified_timeout_keeps_uncertified_gap(monkeypatch, gap):
         "status": "feasible_timeout", "machines": [1,1],
         "assignment": {"fill 0":0, "fill 1":0, "fill 2":1, "pack 0":1}, "gap_pct":gap,
     })
-    result = post(request())
+    result = post(request(locks=[]))
     assert result["status"] == "feasible_timeout" and result["optimality_gap_pct"] == gap
     assert result["proposed_layout"] is not None

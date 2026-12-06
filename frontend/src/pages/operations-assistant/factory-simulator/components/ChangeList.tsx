@@ -41,9 +41,11 @@ export interface ChangeListProps {
 // (the biggest structural change), then operator counts, then machine counts.
 type ChangeKind = ChangeListItem["kind"];
 
-const KIND_ORDER: ChangeKind[] = ["operation_move", "operator_delta", "machine_delta"];
+const KIND_ORDER: ChangeKind[] = ["operation_move", "operator_delta", "machine_delta", "slot_delta", "sequence_change"];
 
 const KIND_META: Record<ChangeKind, { label: string; color: string; bg: string; text: string }> = {
+  slot_delta: { label: "Manual processing slots", color: "#2d8ecf", bg: "rgba(45,142,207,0.14)", text: "#7fc1f0" },
+  sequence_change: { label: "Operation sequence", color: "#2d8ecf", bg: "rgba(45,142,207,0.14)", text: "#7fc1f0" },
   operation_move: {
     label: "Operation moves",
     color: "#2d8ecf",

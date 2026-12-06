@@ -12,7 +12,6 @@ import type { CanvasElement, LineInfo, Station } from "../types";
 
 export interface PropertiesPanelProps {
   selectedElementId: string | null;
-  autoArrivalRate?: number;
 }
 
 // Shared styles (module-level so they aren't recreated each render)
@@ -222,7 +221,7 @@ function LinesEditor({ lines, onRename, onSetTarget }: LinesEditorProps) {
   );
 }
 
-export function PropertiesPanel({ selectedElementId, autoArrivalRate }: PropertiesPanelProps) {
+export function PropertiesPanel({ selectedElementId }: PropertiesPanelProps) {
   const { layout, dispatch } = useLayout();
 
   // Find the selected element across all types
@@ -418,13 +417,13 @@ export function PropertiesPanel({ selectedElementId, autoArrivalRate }: Properti
             />
             <div style={{ ...fieldWrap, padding: "8px", background: "rgba(45, 90, 142, 0.1)", borderRadius: "4px" }}>
               <span style={{ fontSize: "0.7rem", color: "#b0c8e0" }}>
-                Material arrives at your Target Throughput rate
-                {autoArrivalRate ? ` (${autoArrivalRate} units/hr)` : ""} by default. Use Advanced to simulate a limited supply.
+                Automatic feed is planned
+                using the line's share of demand and expected scrap. Use Advanced to set a raw supply rate.
               </span>
             </div>
             <details style={{ marginTop: "6px" }}>
               <summary style={{ fontSize: "0.75rem", color: "var(--app-accent, #a8c7e7)", cursor: "pointer", marginBottom: "6px" }}>Advanced</summary>
-              <SimpleField label="Arrival Rate Override (units/hr)" fieldKey="arrival_rate" type="number" helpText={`Leave blank to auto-match Target Throughput (${autoArrivalRate ?? "auto"} units/hr). Set a value only to test limited supply.`} min={1} value={fv("arrival_rate")} onChange={handleChange} onSave={handleSave} />
+              <SimpleField label="Arrival Rate Override (units/hr)" fieldKey="arrival_rate" type="number" helpText="Raw units per hour before scrap. Leave blank to plan feed from finished-unit demand. Batch size sets how units arrive together." min={1} value={fv("arrival_rate")} onChange={handleChange} onSave={handleSave} />
               <SimpleField label="Batch Size" fieldKey="batch_size" type="number" helpText="Number of units that arrive together each time (1 = single piece flow)" min={1} value={fv("batch_size")} onChange={handleChange} onSave={handleSave} />
             </details>
           </>

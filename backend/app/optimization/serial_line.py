@@ -40,7 +40,7 @@ def ordered_stations(layout):
     return [by_id[key] for key in order if key in by_id]
 
 
-def make_instance(layout, constraints, config):
+def make_instance(layout, constraints, config, *, planning_takt=None):
     stations = ordered_stations(layout)
     membership = resolve_lines(layout)
     if len(membership.lines) != 1 or any(membership.shared.values()):
@@ -51,7 +51,9 @@ def make_instance(layout, constraints, config):
     if any(not s.has_machine or any(op.operators_required for op in s.operations) for s in stations):
         raise ValueError("This optimization supports automated, machine-paced tasks. Use Simulate for manual or hybrid lines.")
     # Preserve an explicit zero so invalid takt cannot become a hidden default.
-    if line.takt_time is not None:
+    if planning_takt is not None:
+        takt = planning_takt
+    elif line.takt_time is not None:
         takt = line.takt_time
     elif line.target_throughput:
         takt = 3600 / line.target_throughput

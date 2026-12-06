@@ -40,25 +40,6 @@ from app.simulation.models import (
 )
 
 
-class _Constraints:
-    """Minimal duck-typed constraints object with current-layout defaults.
-
-    Mirrors the shape build_model reads: caps left as None so the builder uses
-    safe current-layout defaults, no precedence or locks, machines allowed, and
-    unit objective weights. A zero-edit run against a comfortably feasible
-    layout, so the solve returns a proposal rather than infeasible.
-    """
-
-    operator_cap = None
-    machine_cap = None
-    per_station_machine_limit = None
-    allow_add_machines = True
-    precedence = []
-    locks = []
-    operator_weight = 1.0
-    machine_weight = 1.0
-
-
 def _small_feasible_layout() -> Layout:
     """A small single-line layout: source -> st-a -> st-b -> sink.
 
@@ -122,7 +103,7 @@ def test_importing_service_and_solver_does_not_import_gurobipy():
     assert "gurobipy" not in sys.modules
 
 
-def test_full_pulp_solve_does_not_import_gurobipy():
+def test_full_pulp_solve_does_not_import_gurobipy(monkeypatch):
     """A full run_optimize PuLP/CBC solve never imports gurobipy (Req 5.7).
 
     Builds a small feasible single-line layout, confirms it models cleanly, then
@@ -131,8 +112,20 @@ def test_full_pulp_solve_does_not_import_gurobipy():
     sys.modules: production never touches the Gurobi backend.
     """
     layout = _small_feasible_layout()
-    constraints = _Constraints()
+    from app.routers.simulator import OptimizeConstraints
+    from app.optimization import study_solver
+
+    constraints = OptimizeConstraints()
     config = SimulationConfig()
+    calls = []
+    solve = study_solver.solve
+
+    def observe(*args, **kwargs):
+        result = solve(*args, **kwargs)
+        calls.append(result["status"])
+        return result
+
+    monkeypatch.setattr(study_solver, "solve", observe)
 
     # Sanity check: the model builds and the solve path is the feasible branch,
     # so this test exercises a genuine full PuLP solve rather than an early exit.
@@ -142,9 +135,8 @@ def test_full_pulp_solve_does_not_import_gurobipy():
     # Drop any stray import so the assertion reflects only this run.
     sys.modules.pop("gurobipy", None)
 
-    result = run_optimize(layout, constraints, config)
+    run_optimize(layout, constraints, config)
+    assert calls == ["optimal"]
 
-    # The run exercised a real solve (not infeasible, not a zero-line reject).
-    assert result.status in ("optimal", "feasible_timeout")
     # The production PuLP/CBC path never imports gurobipy (Req 5.7).
     assert "gurobipy" not in sys.modules

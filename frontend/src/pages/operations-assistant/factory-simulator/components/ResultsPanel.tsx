@@ -72,6 +72,7 @@ interface LineScope {
   stations: StationMetrics[];
   buffers: BufferMetrics[];
   line_balance: LineBalanceMetrics;
+  nominal_serial_rate?: number | null;
   throughput_gap_pct?: number | null;
   operators_needed?: number;
   operators_supplied?: number;
@@ -107,7 +108,7 @@ function StationsVsTaktChart({
   const chartHeight = 150;
   const maxCycle = Math.max(
     takt ?? 0,
-    ...stations.map((s) => (Number.isFinite(s.effective_cycle_time) ? s.effective_cycle_time : 0))
+    ...stations.map((s) => (Number.isFinite(s.effective_cycle_time) ? s.effective_cycle_time / (s.parallel_slots ?? 1) : 0))
   );
   // Leave 10% headroom so the tallest bar or the takt line is not flush to the top.
   const scaleMax = maxCycle > 0 ? maxCycle * 1.1 : 1;
@@ -127,7 +128,7 @@ function StationsVsTaktChart({
           />
         )}
         {stations.map((s) => {
-          const ect = Number.isFinite(s.effective_cycle_time) ? s.effective_cycle_time : 0;
+          const ect = Number.isFinite(s.effective_cycle_time) ? s.effective_cycle_time / (s.parallel_slots ?? 1) : 0;
           const overTakt = takt != null && ect > takt + 0.5;
           const h = scaleMax > 0 ? Math.max(1, (ect / scaleMax) * chartHeight) : 1;
           return (
@@ -192,7 +193,9 @@ function LineSection({
   defaultOpen?: boolean;
   showTimeSplitLegend?: boolean;
 }) {
-  const meetsTarget = scope.throughput >= targetThroughput * 0.98;
+  const meetsTarget = scope.throughput >= Math.round(targetThroughput * 10) / 10;
+  const outputLabel = scope.throughput.toLocaleString(undefined, { maximumFractionDigits: 1 });
+  const targetLabel = targetThroughput.toLocaleString(undefined, { maximumFractionDigits: 2 });
   const gapPct = scope.throughput_gap_pct ?? 0;
 
   // The single most-limiting station: prefer the engine's bottleneck flag,
@@ -203,20 +206,19 @@ function LineSection({
 
   // Best-possible throughput if the slowest station were the only limit
   // (units/hr = 3600 / slowest effective cycle time).
-  const slowest = scope.line_balance.slowest_station_cycle;
-  const theoreticalMax = slowest > 0 ? 3600 / slowest : 0;
+  const theoreticalMax = scope.nominal_serial_rate ?? 0;
 
   // Verdict
   let verdict: string;
   let verdictColor: string;
   if (meetsTarget) {
-    verdict = "This line can meet your demand.";
+    verdict = "This run met your demand.";
     verdictColor = "#28a745";
   } else if (constraint && constraintDiag) {
-    verdict = `This line falls about ${gapPct.toFixed(0)}% short of demand. The hold-up is ${constraint.station_name} (${constraintDiag.tag.toLowerCase()}).`;
+    verdict = `This line falls about ${gapPct.toFixed(1)}% short of demand. The hold-up is ${constraint.station_name} (${constraintDiag.tag.toLowerCase()}).`;
     verdictColor = "#dc3545";
   } else {
-    verdict = `This line falls about ${gapPct.toFixed(0)}% short of demand.`;
+    verdict = `This line falls about ${gapPct.toFixed(1)}% short of demand.`;
     verdictColor = "#dc3545";
   }
 
@@ -229,8 +231,8 @@ function LineSection({
       {/* 1. Headline verdict */}
       <div style={{ padding: "12px", borderRadius: "8px", background: `${verdictColor}22`, border: `1px solid ${verdictColor}66`, marginBottom: "12px" }}>
         <div style={{ display: "flex", alignItems: "baseline", gap: "6px", marginBottom: "4px" }}>
-          <span style={{ fontSize: "1.4rem", fontWeight: 700, color: verdictColor }}>{scope.throughput.toFixed(0)}</span>
-          <span style={{ fontSize: "0.8rem", color: "#b0c8e0" }}>/ {targetThroughput.toFixed(0)} units/hr needed</span>
+          <span style={{ fontSize: "1.4rem", fontWeight: 700, color: verdictColor }}>{outputLabel}</span>
+          <span style={{ fontSize: "0.8rem", color: "#b0c8e0" }}>/ {targetLabel} units/hr needed</span>
         </div>
         <p style={{ fontSize: "0.75rem", color: "#e0e8f0", margin: 0, lineHeight: 1.4 }}>{verdict}</p>
       </div>
@@ -239,15 +241,15 @@ function LineSection({
       <div style={cardStyle}>
         <div style={metricRow}>
           <span style={labelStyle}>Producing now <HelpIcon text="Units per hour this line actually finishes in the simulation." /></span>
-          <span style={valueStyle}>{scope.throughput.toFixed(0)} /hr</span>
+          <span style={valueStyle}>{outputLabel} /hr</span>
         </div>
         <div style={metricRow}>
           <span style={labelStyle}>Demand needs <HelpIcon text="Units per hour required to meet your daily demand at the takt pace." /></span>
-          <span style={valueStyle}>{targetThroughput.toFixed(0)} /hr</span>
+          <span style={valueStyle}>{targetLabel} /hr</span>
         </div>
         {theoreticalMax > 0 && (
           <div style={metricRow}>
-            <span style={labelStyle}>Line ceiling <HelpIcon text="The fastest this line could ever run, set by its slowest station. A line can never produce faster than its slowest step, so this is the upper limit (3600 seconds divided by the slowest station's time per unit). If this number is already below what demand needs, then rebalancing or moving operators will not be enough on its own. You would have to make the slowest station faster or add a second one." /></span>
+            <span style={labelStyle}>Line ceiling <HelpIcon text="Nominal throughput on a serial route from current task assignments and parallel slots. Labor, scrap, downtime and flow can lower actual output." /></span>
             <span style={{ ...valueStyle, color: theoreticalMax >= targetThroughput ? "#28a745" : "#dc3545" }}>{theoreticalMax.toFixed(0)} /hr</span>
           </div>
         )}
@@ -306,7 +308,7 @@ function LineSection({
                     demand requires); over 100% means it cannot keep pace with
                     demand even in theory, a true capacity constraint. */}
                 {(() => {
-                  const taktUtil = takt != null && takt > 0 ? (sm.effective_cycle_time / takt) * 100 : null;
+                  const taktUtil = takt != null && takt > 0 ? (sm.effective_cycle_time / ((sm.parallel_slots ?? 1) * takt)) * 100 : null;
                   const overCapacity = taktUtil != null && taktUtil > 100;
                   return (
                     <div style={{ display: "flex", flexWrap: "wrap", gap: "4px 14px", margin: "0 0 4px 0", fontSize: "0.68rem" }}>
@@ -320,7 +322,7 @@ function LineSection({
                         <span style={{ color: taktUtil == null ? "#8898c8" : overCapacity ? "#ff6b7a" : "#28a745", fontWeight: 600 }}>
                           {taktUtil == null ? "-" : `${taktUtil.toFixed(0)}%`}
                         </span>
-                        <HelpIcon text="Effective cycle time as a percent of takt, the capacity demand requires. Over 100% means the station cannot keep pace with demand even in theory and is a true capacity constraint, independent of flow losses." />
+                        <HelpIcon text="Effective cycle time divided across parallel slots, as a percent of takt. This is a nominal station load before material, labor and flow effects." />
                       </span>
                     </div>
                   );

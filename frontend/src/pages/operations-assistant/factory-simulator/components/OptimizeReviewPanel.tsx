@@ -197,6 +197,37 @@ function ReviewActions({ onApply, onDiscard }: { onApply: () => void; onDiscard:
  * statuses. It renders the change list, the gap or optimal note, the reused
  * comparison, and the Apply and Discard controls.
  */
+function DemandResults({ rows }: { rows: NonNullable<OptimizeResponse["demand_checks"]> }) {
+  if (!rows.length) return null;
+  const hasProposal = rows.some(row => row.proposed_units_per_hour != null);
+  const statusText = {
+    met: "Met in screened runs",
+    within_sample_resolution: "Within one completion of target",
+    shortfall: "Below target",
+  } as const;
+  const number = (value: number) => value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+  return (
+    <div style={reviewSubsectionStyle}>
+      <div style={reviewSubheadingStyle}>Good Output At This Demand (Units/Hr)</div>
+      <div style={{ overflowX: "auto" }}>
+        <table style={{ width: "100%", textAlign: "left", borderSpacing: "8px 6px" }}>
+          <thead><tr><th scope="col">Scope</th><th scope="col">Target</th><th scope="col">Current</th>
+            {hasProposal && <th scope="col">Proposed</th>}<th scope="col">Screened outcome</th></tr></thead>
+          <tbody>{rows.map((row, index) => (
+            <tr key={index}><th scope="row">{row.scope}</th><td>{number(row.target_units_per_hour)}</td>
+              <td>{number(row.current_units_per_hour)}</td>
+              {hasProposal && <td>{row.proposed_units_per_hour == null ? "—" : number(row.proposed_units_per_hour)}</td>}
+              <td>{statusText[row.attainment]}
+                {row.max_shortfall_units_per_hour > 0 && ` · up to ${number(row.max_shortfall_units_per_hour)} short`}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 function ReviewBody({
   response,
   currentLayout,
@@ -231,11 +262,19 @@ function ReviewBody({
         Proposed configuration
       </h3>
       <p style={{ margin: "0 0 12px 0", fontSize: "0.82rem", color: "#8ba3c0", lineHeight: 1.45 }}>
-        MILP planned machines: {currentLayout.stations.reduce((n,s)=>n+s.num_machines,0)} to {proposedLayout?.stations.reduce((n,s)=>n+s.num_machines,0)}. Throughput is a simulation estimate (one run per layout).
+        {response.verification === "resource_search" ? "Physical machines" : "MILP planned machines"}:{" "}
+        {currentLayout.stations.reduce((n, s) => n + (s.has_machine === false ? 0 : s.num_machines), 0)} to{" "}
+        {proposedLayout.stations.reduce((n, s) => n + (s.has_machine === false ? 0 : s.num_machines), 0)}.
+        {" "}Shared workforce: {beforeMetrics.total_operators} to {afterMetrics.total_operators}.
+        {" "}Throughput shown is one paired simulation estimate.
+        {response.paired_runs ? ` Screened on ${response.paired_runs} paired runs.` : ""}
       </p>
 
-      {isTimeout && (gapPct !== null ? <GapBanner gapPct={gapPct} /> : <p>Feasible plan at the time limit. Optimality gap unavailable.</p>)}
+      {response.verification === "resource_search" && <p role="status">{response.message}</p>}
+      {response.verification === "serial_milp" && <p>{response.message}</p>}
+      {isTimeout && response.verification !== "resource_search" && (gapPct !== null ? <GapBanner gapPct={gapPct} /> : <p>Feasible plan at the time limit. Optimality gap unavailable.</p>)}
       {response.status === "optimal" ? <OptimalBanner /> : null}
+      <DemandResults rows={response.demand_checks ?? []} />
 
       <div style={reviewSubsectionStyle}>
         <div style={reviewSubheadingStyle}>
@@ -346,13 +385,13 @@ function describeBindingCategory(
       return {
         label: "Operator cap",
         explanation:
-          "There are not enough operators allowed to staff a feasible configuration. Raise the operator cap so the optimizer can assign the operators the work needs.",
+          "There are not enough operators allowed to staff a feasible configuration. Check the largest concurrent worker requirement and facility staffing cap.",
       };
     case "machine_cap":
       return {
         label: "Machine cap",
         explanation:
-          "There are not enough machines allowed to meet takt at every station. Raise the machine cap (or the per-station machine limit), or enable adding machines.",
+          "There are not enough machines allowed to meet takt at every station. Review the total and per-station limits and whether new machines are allowed.",
       };
     case "locks":
       return {
@@ -493,16 +532,16 @@ export function OptimizeReviewPanel(props: OptimizeReviewPanelProps) {
       return <ReviewBody {...props} />;
 
     case "infeasible":
-      return <InfeasibleMessage {...props} />;
+      return <><InfeasibleMessage {...props} /><DemandResults rows={response.demand_checks ?? []} /></>;
 
     case "no_feasible_timeout":
-      return <NoFeasibleTimeoutMessage {...props} />;
+      return <><NoFeasibleTimeoutMessage {...props} /><DemandResults rows={response.demand_checks ?? []} /></>;
 
     case "validation_failed":
       return <ValidationFailedMessage {...props} />;
 
     case "no_improvement":
-      return <NoImprovementMessage {...props} />;
+      return <><NoImprovementMessage {...props} /><DemandResults rows={response.demand_checks ?? []} /></>;
 
     default:
       return null;
