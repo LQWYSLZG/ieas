@@ -1,0 +1,185 @@
+"""Independent 400→600-unit demand-change fixtures and solve/Apply replays."""
+from copy import deepcopy
+from itertools import product
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.simulation.engine import run_simulation
+from app.simulation.models import Layout, SimulationConfig
+from tests.optimization.test_full_scope_workflow import build, operation, post, sink, source, station
+
+PRODUCTIVE_SECONDS = 7.5 * 3600
+TEST_SEEDS = (12345, 17291, 24107)
+
+
+def settings(daily):
+    return dict(duration_seconds=PRODUCTIVE_SECONDS, warmup_seconds=300,
+                takt_time=PRODUCTIVE_SECONDS / daily, target_throughput=daily / 7.5, seed=TEST_SEEDS[0])
+
+
+def examples():
+    path = [("feed","prep"),("prep","pack"),("pack","done")]
+    one = [("feed","prep"),("prep","done")]
+    bare = [source(rate=0)]
+    both = build([station("prep",1,ops=[operation("Process",50,1)])], one, sources=bare,workers=1)
+    partial = build([station("prep",1,ops=[operation("Process",50,1)]),
+                     station("pack",1,ops=[operation("Pack",14,1)])], path, sources=bare, workers=1)
+    shared = build([station("prep",1,ops=[operation("Process",50,1)],lines=["a","b"])],
+                   [("a-in","prep"),("b-in","prep"),("prep","a-out"),("prep","b-out")],
+                   sources=[source("a-in",0,"a"),source("b-in",0,"b")],
+                   sinks=[sink("a-out","a"),sink("b-out","b")],
+                   lines=[{"id":"a","name":"Line A","target_throughput":35},
+                          {"id":"b","name":"Line B"}], workers=1)
+    return {
+        "sufficient": (build([station("prep",2,ops=[operation("Process",25,0)])], one, sources=bare,workers=1), {}),
+        "rebalance": (build([station("prep",1,ops=[operation("Dose",24,0), operation("Fill",12,0), operation("Seal",13,0)]),
+                             station("pack",1,ops=[operation("Pack",21,0)])], path, sources=bare, workers=1),
+                      {"allow_add_machines":False, "locks":[]}),
+        "workers": (build([station("prep",1,equipped=False,ops=[operation("Prepare",27,1)]),
+                           station("pack",1,equipped=False,ops=[operation("Pack",27,1)])], path, sources=bare,workers=1), {}),
+        "machines": (build([station("prep",1,ops=[operation("Process",50,0)])],one,sources=bare,workers=1), {}),
+        "both": (both, {}),
+        "prohibited": (both, {"allow_add_machines":False}),
+        "machine_cap": (partial, {"machine_cap":2}),
+        "operator_cap": (both, {"operator_cap":1}),
+        "scrap": (build([station("prep",2,ops=[operation("Process",15,0)],scrap_rate=25)],
+                        one,sources=[{**source(rate=0),"batch_size":2}],workers=1), {}),
+        "shared": (shared, {}),
+    }
+
+
+def independent_minimum(layout, weights):
+    """Enumerate cheap integer allocations ourselves and simulate all of them."""
+    options = []
+    for slots in product(range(1, 4), repeat=len(layout["stations"])):
+        machines = sum(n for n,s in zip(slots,layout["stations"]) if s["has_machine"])
+        for workforce in range(4):
+            if workforce < max(o["operators_required"] for s in layout["stations"] for o in s["operations"]):
+                continue
+            model = Layout.model_validate({**layout, "applied_operator_count":workforce,
+                                          "stations":[{**s,"num_machines":n} for s,n in zip(layout["stations"],slots)]})
+            samples = [run_simulation(model,SimulationConfig(**{**settings(600),"seed":seed})) for seed in TEST_SEEDS]
+            if all(r.throughput >= 80 and all(l.throughput >= (l.target_throughput or 0) for l in r.lines)
+                   and all(sm.utilization <= 85.15 for sm in r.stations) for r in samples):
+                options.append(weights[0] * workforce + weights[1] * machines)
+    return min(options)
+
+
+@pytest.mark.parametrize("case",examples())
+def test_400_to_600_with_apply_replay(case):
+    layout, flags = deepcopy(examples()[case])
+    original = deepcopy(layout)
+    with TestClient(app) as client:
+        old = post(client,"run",layout,settings(400))
+        fresh = post(client,"run",layout,settings(600))
+        result = post(client,"optimize",layout,settings(600),constraints=flags)
+        assert old["target_throughput"] == pytest.approx(53.333333)
+        assert fresh["target_throughput"] == 80
+        assert result["before_metrics"]["throughput"] == fresh["throughput"]
+        assert result["before_metrics"]["source_raw_rates"] == fresh["source_raw_rates"]
+        assert result["demand_checks"][0]["target_units_per_hour"] == 80
+        assert layout == original
+
+        proposed = result["proposed_layout"]
+        if case in ("prohibited","operator_cap"):
+            assert proposed is None
+            assert result["demand_checks"][0]["attainment"] == "shortfall"
+            print(case, old["throughput"], fresh["throughput"], "no proposal", result["demand_checks"][0])
+            return
+
+        assert proposed is not None, result["message"]
+        for seed in TEST_SEEDS:
+            replay = post(client,"run",proposed,{**settings(600),"seed":seed})
+            if seed == TEST_SEEDS[0]:
+                assert replay["throughput"] == result["after_metrics"]["throughput"]
+            assert replay["total_operators"] == proposed["applied_operator_count"]
+            assert [s["num_machines"] for s in proposed["stations"]] == [s.num_machines for s in Layout.model_validate(proposed).stations]
+            if case == "machine_cap":
+                assert replay["throughput"] > fresh["throughput"] and replay["throughput"] < 80
+            elif case != "scrap":
+                assert replay["throughput"] >= 80, (case,seed,replay["throughput"])
+        if case == "both":
+            expected_nominal = sum(3600 * s["num_machines"] / sum(o["cycle_time"] for o in s["operations"])
+                                   for s in proposed["stations"])
+            assert replay["nominal_serial_rate"] == expected_nominal >= replay["throughput"]
+            assert not any(r["element_id"] == "line_ceiling" for r in replay["recommendations"])
+        assert [s["arrival_rate"] for s in proposed["sources"]] == [s["arrival_rate"] for s in layout["sources"]]
+        if case == "machine_cap":
+            assert sum(s["num_machines"] for s in proposed["stations"]) <= flags["machine_cap"]
+            assert result["demand_checks"][0]["attainment"] == "shortfall"
+        elif case == "rebalance":
+            assert any(item["kind"] == "operation_move" for item in result["change_list"])
+            assert sum(s["num_machines"] for s in proposed["stations"]) == sum(s["num_machines"] for s in layout["stations"])
+        elif case == "scrap":
+            q = fresh["source_raw_rates"]["feed"]
+            assert q >= 80 / (1 - layout["stations"][0]["scrap_rate"]/100)
+            assert q == result["after_metrics"]["source_raw_rates"]["feed"]
+        else:
+            weights = (1,1)
+            assert proposed["applied_operator_count"] + sum(
+                s["num_machines"] for s in proposed["stations"] if s["has_machine"]
+            ) == independent_minimum(layout,weights)
+            assert all(row["attainment"] == "met" for row in result["demand_checks"])
+        print(case, old["throughput"], fresh["throughput"], result["after_metrics"]["throughput"],
+              proposed["applied_operator_count"], [s["num_machines"] for s in proposed["stations"]],
+              result["demand_checks"])
+
+
+def test_manual_raw_overrides_and_batches_preserve_the_configured_supply():
+    layout = deepcopy(examples()["scrap"][0])
+    layout["sources"][0]["arrival_rate"] = 80
+    with TestClient(app) as client:
+        result = post(client,"run",layout,settings(600))
+        assert result["source_raw_rates"] == {"feed":80}
+        assert 50 < result["throughput"] < 70
+        proposal = post(client,"optimize",layout,settings(600),constraints={})
+    assert proposal["before_metrics"]["source_raw_rates"] == {"feed":80}
+    assert proposal["demand_checks"][0]["attainment"] == "shortfall"
+
+
+def test_partially_automatic_sources_share_residual_and_explicit_line_b_cannot_be_hidden():
+    layout = deepcopy(examples()["shared"][0])
+    layout["stations"][0]["num_machines"] = 4
+    layout["stations"][0]["operations"][0]["cycle_time"] = 8
+    layout["operator_pools"][0]["count"] = 4
+    layout["sources"][0]["arrival_rate"] = 65
+    layout["sources"][1]["arrival_rate"] = 20
+    layout["lines"][0]["target_throughput"] = 40
+    layout["lines"][1]["target_throughput"] = 40
+    with TestClient(app) as client:
+        baseline = post(client,"run",layout,settings(600))
+        result = post(client,"optimize",layout,settings(600),constraints={})
+        assert baseline["throughput"] >= 80
+        assert result["demand_checks"][0]["attainment"] == "met"
+        assert result["demand_checks"][2]["scope"] == "Line B"
+        assert result["demand_checks"][2]["attainment"] == "shortfall"
+
+    # Add an automatic source to the same line. Its residual is 40-20,
+    # despite the factory request and its batch size both being larger.
+    layout["sources"].append({**source("b-extra",0,"b"), "batch_size":3})
+    layout["connections"].append({"id":"extra","source_id":"b-extra","target_id":"prep"})
+    with TestClient(app) as client:
+        run = post(client,"run",layout,settings(600))
+    assert run["source_raw_rates"]["a-in"] == 65
+    assert run["source_raw_rates"]["b-in"] == 20
+    assert 20 <= run["source_raw_rates"]["b-extra"] < 20 + 3 / ((PRODUCTIVE_SECONDS - 300) / 3600)
+    assert [line["target_throughput"] for line in run["lines"]] == [40,40]
+
+
+def test_same_line_automatic_sources_do_not_duplicate_global_demand():
+    layout = deepcopy(examples()["sufficient"][0])
+    layout["sources"].append({**source("second",0),"batch_size":2})
+    layout["connections"].append({"id":"another","source_id":"second","target_id":"prep"})
+    with TestClient(app) as client:
+        loaded = post(client,"run",layout,settings(600))
+    assert 40 <= loaded["source_raw_rates"]["feed"] < 40.14
+    assert 40 <= loaded["source_raw_rates"]["second"] < 40.28
+    assert loaded["throughput"] == pytest.approx(80,abs=.4)
+
+
+if __name__ == "__main__":
+    print(json.dumps({name:{"layout":Layout.model_validate(layout).model_dump(mode="json"),"constraints":flags}
+                      for name,(layout,flags) in examples().items()}))

@@ -29,6 +29,7 @@ from ..simulation.engine import run_simulation
 from ..simulation.line_balancer import balance_line
 from ..simulation.lines import resolve_lines
 from ..simulation.models import (
+    DemandCheck,
     Layout,
     Operation,
     SimulationConfig,
@@ -365,6 +366,9 @@ class OptimizeResult:
     optimality_gap_pct: Optional[float] = None
     binding_category: Optional[str] = None
     message: str = ""
+    verification: Optional[str] = None
+    paired_runs: Optional[int] = None
+    demand_checks: list[DemandCheck] = field(default_factory=list)
 
 
 def run_legacy_optimize(
@@ -562,42 +566,7 @@ def run_legacy_optimize(
     )
 
 def run_optimize(layout: Layout, constraints: Any, config: SimulationConfig) -> OptimizeResult:
-    """Propose and screen a verified serial-machine allocation without mutating inputs."""
-    from . import serial_line, study_solver
-    from ..simulation.engine import _resolve_operator_capacity
+    """Search the current topology and verify every proposal in the simulator."""
+    from .resource_search import optimize_resources
 
-    try:
-        instance = serial_line.make_instance(layout, constraints, config)
-    except serial_line.HardLimitError as exc:
-        return OptimizeResult(status=_STATUS_INFEASIBLE, binding_category=exc.category, message=str(exc))
-    except ValueError as exc:
-        return OptimizeResult(status=_STATUS_VALIDATION_FAILED, message=str(exc))
-
-    screened_config = config.model_copy(update={"seed": _COMPARISON_SEED,
-        "operator_count": _resolve_operator_capacity(layout, config)})
-    before = run_simulation(layout, screened_config)
-    try:
-        solution = study_solver.solve(instance, variant="B", time_limit_s=_SOLVER_TIME_LIMIT_S)
-    except ValueError as exc:
-        return OptimizeResult(status=_STATUS_VALIDATION_FAILED, before_metrics=before, message=str(exc))
-    status = solution["status"]
-    if status == _STATUS_INFEASIBLE:
-        return OptimizeResult(status=status, before_metrics=before,
-            message="No assignment satisfies the specified precedence, station locks, machine limits and takt capacity together.")
-    if status not in (_STATUS_OPTIMAL, _STATUS_FEASIBLE_TIMEOUT):
-        return OptimizeResult(status=status, before_metrics=before,
-            message="The solver returned no verified plan within the available solve. No proposal is available.")
-    try:
-        proposal = serial_line.translate(layout, instance, solution["assignment"], solution["machines"])
-        after = run_simulation(proposal, screened_config)
-    except ValueError as exc:
-        return OptimizeResult(status=_STATUS_VALIDATION_FAILED, before_metrics=before, message=str(exc))
-    if before.throughput > 0 and after.throughput < before.throughput * _THROUGHPUT_KEEP_FRACTION:
-        return OptimizeResult(status=_STATUS_NO_IMPROVEMENT, before_metrics=before,
-            message=f"The proposed plan lowered simulated output from {before.throughput:.1f} to {after.throughput:.1f} units/hour in the paired screening run.")
-    if before.throughput == after.throughput == 0:
-        return OptimizeResult(status=_STATUS_VALIDATION_FAILED, before_metrics=before,
-            message="Neither screening run completed a unit. Increase the run duration or review flow before comparing plans.")
-    return OptimizeResult(status=status, proposed_layout=proposal, before_metrics=before, after_metrics=after,
-        change_list=build_change_list(layout, proposal), optimality_gap_pct=solution["gap_pct"],
-        message="Machine allocation under the serial-line model. Facility staffing is fixed.")
+    return optimize_resources(layout, constraints, config, OptimizeResult)

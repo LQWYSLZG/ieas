@@ -1,45 +1,4 @@
-/**
- * applyOptimize: pure helpers that turn an Auto-Optimize proposal into the set
- * of LayoutContext reducer dispatches that apply it to the canvas (Req 9.2 to
- * 9.8).
- *
- * The apply contract, stated once here and relied on by both the page wiring
- * and the required apply tests (task 16.3):
- *
- *   - Only three station fields are ever written: operations (the station
- *     contents / operation-to-station assignment, Req 9.2), operators_required
- *     (the station operator count, Req 9.3), and num_machines (the station
- *     machine count, Req 9.3). Each is carried straight off the matching
- *     station in the proposed layout.
- *   - x and y are NEVER written. Every dispatch is an UPDATE_ELEMENT whose
- *     updates object contains only the three fields above, and UPDATE_ELEMENT
- *     merges updates into the matched element without touching any field not in
- *     the updates object, so station positions are preserved with zero change
- *     in coordinate values (Req 9.4). This is the key mechanism the no-mutation
- *     and position-preservation guarantees rest on.
- *   - Stations are matched BY id between the proposed layout and the current
- *     layout. A proposed station with no matching current station id is skipped
- *     (there is nothing on the canvas to update), so apply never creates or
- *     deletes a box; it only updates existing station contents and counts.
- *   - Everything else is preserved by omission. Station names, reliability,
- *     scrap_rate, setup_time, variability, line_ids, shared_schedule, and every
- *     other station field, as well as connections, lines, sources, sinks,
- *     buffers, and operator pools, are never included in a dispatch, so they are
- *     left exactly as they are on the current canvas (Req 9.5).
- *
- * The flow is deliberately split into a pure planning step (buildApplyActions)
- * and a thin dispatch step (applyOptimizeProposal). Computing the full list of
- * dispatches first lets the caller apply all or none: if planning cannot
- * produce a usable set of actions the caller performs none and leaves the
- * canvas unchanged (Req 9.7). The planning step is pure over its inputs, so the
- * apply tests can assert the exact dispatches and then run them through the real
- * reducer.
- *
- * This file follows the project rule that no em dashes or en dashes appear
- * anywhere; only ASCII hyphens are used, in code, comments, and strings.
- *
- * Requirements: 9.2, 9.3, 9.4, 9.5, 9.6, 9.7.
- */
+/** Build a narrow, atomic simulator layout update for an accepted proposal. */
 
 import type { Layout, LayoutAction, Station } from "../types";
 
@@ -105,26 +64,7 @@ export function buildApplyActions(
   return actions;
 }
 
-/**
- * Apply an Auto-Optimize proposal to the canvas through the LayoutContext
- * reducer (Req 9.2 to 9.7). It plans the full set of dispatches first, then,
- * only if planning produced a usable result, dispatches them all.
- *
- * Returns true when the proposal was applied (including the valid no-op case
- * where the proposal equals the current layout and there is nothing to change),
- * and false when it could not be applied so the caller must leave the canvas
- * unchanged and show an apply-did-not-complete error (Req 9.7).
- *
- * Transactional intent (Req 9.7): all planning happens before any dispatch. If
- * planning throws, nothing has been dispatched yet, so the canvas is untouched
- * and the function reports failure. There is no partial-apply window: the only
- * dispatches are the UPDATE_ELEMENT actions, each of which merges its three
- * fields independently, and they are only reached once the full plan exists.
- *
- * A missing proposed layout (for example a non-reviewable status) is treated as
- * nothing to apply and reported as a failure so the caller does not close the
- * review as if an apply succeeded.
- */
+/** Install station resource changes and the shared workforce in one reducer dispatch. */
 export function applyOptimizeProposal(
   currentLayout: Layout,
   proposedLayout: Layout | null | undefined,
@@ -140,13 +80,16 @@ export function applyOptimizeProposal(
     return false;
   }
 
-  // Dispatch the full plan. ApplyAction is structurally a LayoutAction
-  // (UPDATE_ELEMENT with a Partial<CanvasElement> updates), so each is a valid
-  // reducer action; the narrow StationApplyUpdates shape guarantees x and y are
-  // never present in updates.
-  for (const action of actions) {
-    dispatch(action);
-  }
-
+  const updates = new Map(actions.map(action => [action.id, action.updates]));
+  const workforce = proposedLayout.applied_operator_count;
+  if (workforce != null && (!Number.isSafeInteger(workforce) || workforce < 0)) return false;
+  dispatch({
+    type: "APPLY_OPTIMIZATION",
+    layout: {
+      ...currentLayout,
+      ...(workforce != null ? { applied_operator_count: workforce } : {}),
+      stations: currentLayout.stations.map(station => ({ ...station, ...updates.get(station.id) })),
+    },
+  });
   return true;
 }

@@ -333,16 +333,25 @@ export function collectOperations(layout: Layout): OperationEntry[] {
  * consecutive pair of operations in flow order becomes one before -> after
  * edge, so the current order is reproduced when nothing is edited.
  */
-export function defaultPrecedence(operations: OperationEntry[]): PrecedenceRule[] {
+export function defaultPrecedence(operations: OperationEntry[], serial = true): PrecedenceRule[] {
   const rules: PrecedenceRule[] = [];
   for (let i = 0; i < operations.length - 1; i++) {
+    if (!serial && operations[i].stationId !== operations[i + 1].stationId) continue;
     rules.push({ before: operations[i].key, after: operations[i + 1].key });
   }
   return rules;
 }
 
+export function usesSerialPrecedence(layout: Layout): boolean {
+  if (layout.sources.length !== 1 || layout.sinks.length !== 1 ||
+      layout.connections.length !== layout.stations.length + layout.buffers.length + 1) return false;
+  return new Set(layout.connections.map(edge => edge.source_id)).size === layout.connections.length &&
+    new Set(layout.connections.map(edge => edge.target_id)).size === layout.connections.length;
+}
+
 /** Current total operators across all stations (Operator_Cap default). */
 function currentOperatorTotal(layout: Layout): number {
+  if (layout.applied_operator_count != null) return layout.applied_operator_count;
   if (layout.operator_pools.length) return layout.operator_pools.reduce((sum, pool) => sum + pool.count, 0);
   return layout.stations.reduce(
     (sum, s) => sum + totalOperatorsRequired(s as Station),
@@ -352,7 +361,7 @@ function currentOperatorTotal(layout: Layout): number {
 
 /** Current total machines across all stations (Machine_Cap default). */
 function currentMachineTotal(layout: Layout): number {
-  return layout.stations.reduce((sum, s) => sum + (s.num_machines ?? 0), 0);
+  return layout.stations.reduce((sum, s) => sum + (s.has_machine === false ? 0 : s.num_machines ?? 0), 0);
 }
 
 /** Build the baseline constraints from the current layout (Req 2.1 to 2.4). */
@@ -361,7 +370,7 @@ function defaultConstraints(
   operations: OperationEntry[],
 ): OptimizeConstraints {
   return {
-    precedence: defaultPrecedence(operations),   // current operation order (Req 2.2)
+    precedence: defaultPrecedence(operations, usesSerialPrecedence(layout)),   // current operation order (Req 2.2)
     // Every operation defaults to Lock here, pinned to its current station, so
     // a zero-edit run keeps the current assignment and only tunes machines and
     // operators. The user unlocks an operation to let the optimizer move it.
@@ -436,7 +445,7 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
     if (result.ok) {
       setOperatorCapError(null);
       setOperatorCapText(String(result.value));
-      commit({ ...constraints, operator_cap: result.value });
+      if (constraints.operator_cap !== result.value) commit({ ...constraints, operator_cap: result.value });
     } else {
       setOperatorCapError(result.message);
       setOperatorCapText(String(constraints.operator_cap));
@@ -445,10 +454,15 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
 
   function commitMachineCap(raw: string) {
     const result = validateMachineCap(raw);
+    if (result.ok && result.value === 0) {
+      setMachineCapError("Enter a total from 1 to 999, or turn off facility limits.");
+      setMachineCapText(String(constraints.machine_cap));
+      return;
+    }
     if (result.ok) {
       setMachineCapError(null);
       setMachineCapText(String(result.value));
-      commit({ ...constraints, machine_cap: result.value });
+      if (constraints.machine_cap !== result.value) commit({ ...constraints, machine_cap: result.value });
     } else {
       setMachineCapError(result.message);
       setMachineCapText(String(constraints.machine_cap));
@@ -461,14 +475,14 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
     if (raw.trim() === "") {
       setPerStationLimitError(null);
       setPerStationLimitText("");
-      commit({ ...constraints, per_station_machine_limit: null });
+      if (constraints.per_station_machine_limit != null) commit({ ...constraints, per_station_machine_limit: null });
       return;
     }
     const result = validateMachineCap(raw);
     if (result.ok) {
       setPerStationLimitError(null);
       setPerStationLimitText(String(result.value));
-      commit({ ...constraints, per_station_machine_limit: result.value });
+      if (constraints.per_station_machine_limit !== result.value) commit({ ...constraints, per_station_machine_limit: result.value });
     } else {
       setPerStationLimitError(result.message);
       setPerStationLimitText(
@@ -498,9 +512,9 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
   }
 
   const FOCUS_OPTIONS: { value: ResourceFocus; label: string; hint: string }[] = [
-    { value: "balanced", label: "Balance both", hint: "Facility staffing is fixed for this model." },
-    { value: "operators", label: "Fewer operators", hint: "Staffing optimization is unavailable for this model." },
-    { value: "machines", label: "Fewer machines", hint: "Minimize machines, then minimize task moves." },
+    { value: "balanced", label: "Balance both", hint: "Give workers and physical machines equal weight." },
+    { value: "operators", label: "Fewer operators", hint: "Give shared workforce changes three times the weight of machine changes." },
+    { value: "machines", label: "Fewer machines", hint: "Give physical machine changes three times the weight of workforce changes." },
   ];
 
   // ─── Station locks (per-operation, default none) ──────────────────────────
@@ -638,6 +652,13 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
           <option value="95">95% (most aggressive)</option>
         </select>
 
+        <label style={{ ...checkRowStyleLocal, marginTop: "12px" }}>
+          <input type="checkbox" checked={constraints.allow_add_machines}
+            onChange={e => commit({ ...constraints, allow_add_machines: e.target.checked })}
+            style={{ width: "auto", margin: 0 }} />
+          Allow adding machines
+        </label>
+
         {/* Optional facility caps, hidden by default. These are hard ceilings
             the facility imposes (payroll, floor space), not optimization goals,
             so most runs leave them off and let the data decide. */}
@@ -664,7 +685,7 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
               <div style={{ flex: "1 1 160px", minWidth: 0 }}>
                 <label style={labelRowStyle} htmlFor="constraints-operator-cap">
                   Max operators
-                  <HelpIcon text="Checks the fixed facility operator pool against your staffing limit. A smaller cap makes the plan infeasible." />
+                  <HelpIcon text="Maximum concurrent operators allowed in the shared facility pool. Individual task requirements stay fixed." />
                 </label>
                 <input
                   id="constraints-operator-cap"
@@ -685,12 +706,12 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
               <div style={{ flex: "1 1 160px", minWidth: 0 }}>
                 <label style={labelRowStyle} htmlFor="constraints-machine-cap">
                   Max machines
-                  <HelpIcon text="Maximum total machines across the line. You may enter a limit below the current count." />
+                  <HelpIcon text="Maximum physical machines across the facility. Manual processing slots are excluded." />
                 </label>
                 <input
                   id="constraints-machine-cap"
                   type="number"
-                  min={0}
+                  min={1}
                   max={999}
                   step={1}
                   value={machineCapText}
@@ -708,7 +729,7 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
             <div style={{ marginTop: "10px" }}>
               <label style={labelRowStyle} htmlFor="constraints-per-station-limit">
                 Per-station machine limit
-                <HelpIcon text="Maximum machines permitted at each existing station. Each station requires at least one. Leave blank to use the other limits." />
+                <HelpIcon text="Maximum physical machines at each equipped station. Leave blank to use the other limits." />
               </label>
               <input
                 id="constraints-per-station-limit"
@@ -735,16 +756,17 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
       <div style={groupStyle}>
         <div style={groupTitleStyle}>
           What should the optimizer focus on?
-          <HelpIcon text="Serial automated lines minimize machines, then task moves. The facility operator pool is fixed." />
+          <HelpIcon text="Choose the relative priority for shared workers and physical machines. Every proposal is checked in the simulator." />
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }} role="group" aria-label="What should the optimizer focus on">
           {FOCUS_OPTIONS.map((opt) => {
-            const selected = opt.value === "machines";
+            const currentFocus = constraints.operator_weight > constraints.machine_weight ? "operators" :
+              constraints.machine_weight > constraints.operator_weight ? "machines" : "balanced";
+            const selected = opt.value === currentFocus;
             return (
               <button
                 key={opt.value}
                 type="button"
-                disabled={!selected}
                 onClick={() => setFocus(opt.value)}
                 aria-pressed={selected}
                 title={opt.hint}
@@ -756,7 +778,7 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
           })}
         </div>
         <p style={{ ...helpTextStyle, marginTop: "8px" }}>
-          Machine counts can change. The facility operator pool stays fixed.
+          Workers are shared across the facility. At manual stations, parallel slots represent processing capacity.
         </p>
       </div>
 
@@ -764,7 +786,7 @@ export function ConstraintsForm({ layout, onChange }: ConstraintsFormProps) {
       <div style={groupStyle}>
         <div style={groupTitleStyle}>
           Station locks
-          <HelpIcon text="Tasks start locked to their current stations. Select Free to move only for tasks that can run on any workstation on this line, or select a compatible station. Review precedence before solving." />
+          <HelpIcon text="Tasks start locked. Free to move allows reassignment on compatible automated serial lines. Other layouts keep tasks at their stations and optimize resource counts." />
         </div>
         {!hasOperations ? (
           <p style={helpTextStyle}>No operations to lock yet.</p>

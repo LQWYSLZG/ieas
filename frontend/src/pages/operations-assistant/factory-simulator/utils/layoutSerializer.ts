@@ -108,6 +108,9 @@ export function parseLayout(json: string): Layout | { error: string } {
     sinks: Array.isArray(obj.sinks) ? (obj.sinks as Layout['sinks']) : [],
     operator_pools: Array.isArray(obj.operator_pools) ? (obj.operator_pools as Layout['operator_pools']) : [],
     connections: Array.isArray(obj.connections) ? (obj.connections as Layout['connections']) : [],
+    ...(typeof obj.applied_operator_count === "number" && Number.isSafeInteger(obj.applied_operator_count) &&
+      obj.applied_operator_count >= 0 ? { applied_operator_count: obj.applied_operator_count } : {}),
+    ...(Array.isArray(obj.lines) ? { lines: obj.lines as Layout["lines"] } : {}),
     floor_plan: obj.floor_plan as Layout['floor_plan'],
   };
 
