@@ -624,6 +624,15 @@ function FactorySimulatorContent() {
                 Daily Demand (units) <HelpIcon text="Total units customers need per day. This drives your takt time." />
               </label>
               <input type="number" value={dailyDemand} min={1} onChange={(e) => setDailyDemand(Number(e.target.value) || 400)} style={{ width: "100%", padding: "5px 8px", background: "#1a2a3a", border: "1px solid #2d5a8e", borderRadius: "4px", color: "#fff", fontSize: "0.8rem" }} />
+              <label htmlFor="factory-source-feed" style={{ fontSize: "0.78rem", color: "#a8b8e8", display: "flex", alignItems: "center" }}>
+                Source Feed <HelpIcon text="Original Source Rates reproduces earlier runs: each automatic source uses the full hourly setting and overrides are batches per hour. Finished-Unit Demand allocates one factory target across lines, accounts for scrap, and reads overrides as raw units per hour." />
+              </label>
+              <select id="factory-source-feed" value={layout.source_feed_mode ?? "demand"}
+                onChange={(e) => dispatch({ type: "SET_SOURCE_FEED_MODE", mode: e.target.value === "original" ? "original" : "demand" })}
+                style={{ width: "100%", padding: "5px 8px", background: "#1a2a3a", border: "1px solid #2d5a8e", borderRadius: "4px", color: "#fff", fontSize: "0.8rem" }}>
+                <option value="original">Original Source Rates</option>
+                <option value="demand">Finished-Unit Demand</option>
+              </select>
             </div>
 
             {/* Calculated metrics */}

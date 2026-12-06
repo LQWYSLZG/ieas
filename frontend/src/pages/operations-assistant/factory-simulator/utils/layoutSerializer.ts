@@ -6,25 +6,27 @@
 import type { Layout, Operation, Station } from '../types';
 
 /** The current layout schema version emitted by the serializer. */
-export const CURRENT_SCHEMA_VERSION = 3;
+export const CURRENT_SCHEMA_VERSION = 4;
 
 /**
  * Schema versions this parser can read. Version 2 layouts lack the per-station
  * `operations` field; parsing defaults it to an empty array, which yields the
- * flat cycle_time / operators_required fallback. Version 3 includes operations.
+ * flat cycle_time / operators_required fallback. Version 3 includes operations,
+ * and version 4 supports multiple production lines.
  */
-export const SUPPORTED_SCHEMA_VERSIONS: readonly number[] = [2, 3];
+export const SUPPORTED_SCHEMA_VERSIONS: readonly number[] = [2, 3, 4];
 
 /**
  * Serializes a Layout object to a JSON string.
  *
- * Emits schema_version 3 and includes the `operations` array on each station
+ * Emits the current schema version and includes the `operations` array on each station
  * (defaulting to an empty array when a station has no operations).
  */
 export function serializeLayout(layout: Layout): string {
   const out: Layout = {
     ...layout,
     schema_version: CURRENT_SCHEMA_VERSION,
+    source_feed_mode: layout.source_feed_mode ?? "demand",
     stations: layout.stations.map((s) => ({
       ...s,
       operations: Array.isArray(s.operations) ? s.operations : [],
@@ -38,7 +40,7 @@ export function serializeLayout(layout: Layout): string {
  *
  * Tolerates schema version 2 input (stations without an `operations` field
  * default to an empty array, yielding the flat cycle_time fallback) and accepts
- * version 2 or 3. Unknown/incompatible versions are rejected with a descriptive
+ * versions 2 through 4. Unknown/incompatible versions are rejected with a descriptive
  * error. When present, operation fields are validated (name length 1-50,
  * cycle_time positive, operators_required a number >= 0) and the first violation
  * is reported.
@@ -102,6 +104,7 @@ export function parseLayout(json: string): Layout | { error: string } {
 
   const layout: Layout = {
     schema_version: version,
+    source_feed_mode: obj.source_feed_mode === "demand" ? "demand" : "original",
     sources: Array.isArray(obj.sources) ? (obj.sources as Layout['sources']) : [],
     stations,
     buffers: Array.isArray(obj.buffers) ? (obj.buffers as Layout['buffers']) : [],

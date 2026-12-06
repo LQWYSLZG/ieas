@@ -3,7 +3,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 import math
 
-from .lines import LineAssignment
+from .lines import LineAssignment, line_effective_target
 from .models import Layout, SimulationConfig
 
 MAX_AUTO_RAW_PER_HOUR = 20_000
@@ -15,10 +15,16 @@ class DemandPlan:
     facility: float
     lines: dict[str, float]
     raw_rates: dict[str, float]
+    batch_rates: dict[str, float]
 
 
 def plan_demand(layout: Layout, config: SimulationConfig, assignment: LineAssignment) -> DemandPlan:
     facility = config.target_throughput or (3600 / config.takt_time if config.takt_time else 0)
+    if layout.source_feed_mode == "original":
+        batch_rates = {s.id: s.arrival_rate or config.target_throughput or 1e6 for s in layout.sources}
+        raw_rates = {s.id: batch_rates[s.id] * s.batch_size for s in layout.sources}
+        targets = {line.line_id: line_effective_target(line, facility) or 0 for line in assignment.lines}
+        return DemandPlan(facility, targets, raw_rates, batch_rates)
     # Explicit line demand is independent of the facility goal. Any unassigned
     # portion of the facility goal is apportioned once, across unspecified lines.
     lines = {line.line_id: line.target_throughput if line.target_throughput is not None else
@@ -91,4 +97,5 @@ def plan_demand(layout: Layout, config: SimulationConfig, assignment: LineAssign
             # window. Round the auto allocation up by less than one batch.
             batch_count = math.ceil(min(raw_required, MAX_AUTO_RAW_PER_HOUR) * horizon / source.batch_size - 1e-10)
             raw_rates[source.id] = min(MAX_AUTO_RAW_PER_HOUR, max(0, batch_count) * source.batch_size / horizon)
-    return DemandPlan(facility, lines, raw_rates)
+    batch_rates = {s.id: raw_rates[s.id] / s.batch_size for s in layout.sources}
+    return DemandPlan(facility, lines, raw_rates, batch_rates)

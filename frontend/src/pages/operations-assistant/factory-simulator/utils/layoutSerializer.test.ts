@@ -98,7 +98,14 @@ describe('layoutSerializer', () => {
     it('round-trips a layout correctly', () => {
       const json = serializeLayout(validLayout);
       const result = parseLayout(json);
-      expect(result).toEqual(validLayout);
+      expect(result).toEqual({ ...validLayout, source_feed_mode: 'demand' });
+    });
+
+    it('preserves original source rates in earlier multi-line saves', () => {
+      const saved = { ...validLayout, schema_version: 4, lines: [{ id: 'a', name: 'Line A' }] };
+      const parsed = parseLayout(JSON.stringify(saved));
+      expect(parsed).toMatchObject({ lines: saved.lines, source_feed_mode: 'original' });
+      expect(parseLayout(serializeLayout(parsed as Layout))).toEqual(parsed);
     });
 
     it('returns error for invalid JSON', () => {

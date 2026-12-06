@@ -501,10 +501,15 @@ export default function SimulatorCanvas({
     switch (element.element_type) {
       case "source": {
         fillColor = "#d4edda";
-        // arrival_rate of 0 means "auto-match Target Throughput". A positive
-        // value is a manual override the user set in Advanced.
-        const liveRate = element.arrival_rate > 0 ? element.arrival_rate : Math.round(targetThroughput);
-        sublabel = `${liveRate} units/hr`;
+        const simulatedRate = simulationResults?.source_raw_rates?.[element.id];
+        if (simulatedRate !== undefined) {
+          sublabel = `${Number(simulatedRate.toFixed(1))} raw units/hr`;
+        } else if (layout.source_feed_mode === "original") {
+          const batchRate = element.arrival_rate || targetThroughput;
+          sublabel = batchRate > 0 ? `${Number(batchRate.toFixed(1))} batches/hr` : "Automatic feed";
+        } else {
+          sublabel = element.arrival_rate > 0 ? `${element.arrival_rate} raw units/hr` : "Demand-based feed";
+        }
         break;
       }
       case "station":

@@ -219,6 +219,8 @@ class Layout(BaseModel):
     sinks: list[Sink] = []
     operator_pools: list[OperatorPool] = []
     applied_operator_count: Optional[int] = Field(default=None, ge=0, description="Saved facility-wide concurrent workforce")
+    source_feed_mode: Literal["original", "demand"] = Field(default="demand",
+        description="Original per-source batch rates or feed planned from total finished-unit demand")
     connections: list[Connection] = []
     lines: list[LineInfo] = []
     floor_plan: Optional[FloorPlan] = None
